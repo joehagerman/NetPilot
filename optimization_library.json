@@ -1,0 +1,24 @@
+{
+  "version": "1.0.0",
+  "source": "Gemini 3.8 Flash Synthesis",
+  "algorithms": [
+    {
+      "id": "dns_cache_flush",
+      "name": "DNS Cache Flush & mDNS Re-query",
+      "category": "DNS",
+      "impact": "Resolves domain lookup timeouts and stale resolver mappings."
+    },
+    {
+      "id": "tcp_window_tune",
+      "name": "Satellite & High-Latency TCP Window Expansion",
+      "category": "TCP/IP",
+      "impact": "Expands dynamic receive/send window scaling for multi-hundred millisecond links."
+    },
+    {
+      "id": "bssid_auto_roam",
+      "name": "Adaptive BSSID Signal Roam",
+      "category": "Wi-Fi",
+      "impact": "Triggers disassociation from sub-optimal 2.4GHz APs toward preferred 5GHz/6GHz BSSIDs."
+    }
+  ]
+}
