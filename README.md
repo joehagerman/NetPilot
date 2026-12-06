@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Resources/AppIcon.icns" width="120" alt="NetPilot Logo" />
+  <img src="Resources/AppIcon.png" width="120" alt="NetPilot Logo" />
 </p>
 
 <h1 align="center">NetPilot</h1>
