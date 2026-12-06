@@ -5,6 +5,8 @@ struct AutoNetworkCard: View {
     let plan: AutoNetworkPlan?
     let isScanning: Bool
     let isConnecting: Bool
+    var scanStepStatus: String = ""
+    var lastScannedAt: Date? = nil
     let onScanAndOptimize: () -> Void
     let onConnect: (String) -> Void
 
@@ -14,46 +16,59 @@ struct AutoNetworkCard: View {
             HStack(spacing: 8) {
                 Image(systemName: "antenna.radiowaves.left.and.right")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.cyan)
-                
-                Text("Autonomous Network Roaming & Selection")
-                    .font(.system(size: 13, weight: .semibold, design: .default))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color.blue)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Smart Wi-Fi Ranking")
+                            .font(.system(size: 13, weight: .semibold, design: .default))
+                            .foregroundStyle(.primary)
+                        ElapsedAgeBadge(
+                            since: lastScannedAt,
+                            isRefreshing: isScanning,
+                            onRefresh: (isScanning || isConnecting) ? nil : onScanAndOptimize
+                        )
+                    }
+                    Text("Ranks nearby networks deterministically by saved profile, signal strength, band, and security.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
 
                 Spacer()
 
                 if isScanning {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
-                        Text("AFM Scanning & Reasoning...")
+                        Text(scanStepStatus.isEmpty ? "Scanning..." : scanStepStatus)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.blue)
                     }
                 } else {
                     Button(action: onScanAndOptimize) {
                         HStack(spacing: 4) {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                            Text("Scan & Rank")
+                            Image(systemName: "wifi.circle")
+                            Text("Scan Nearby Wi-Fi")
                         }
                         .font(.system(size: 11, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
                     .controlSize(.small)
                 }
             }
 
             if let p = plan {
-                // AFM Decision Banner
+                // Decision Banner
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: p.action == "connect" ? "sparkles" : "checkmark.seal.fill")
+                        Image(systemName: p.action == "connect" ? "arrow.triangle.swap" : "checkmark.seal.fill")
                             .font(.system(size: 15))
-                            .foregroundStyle(p.action == "connect" ? Color.purple : Color.green)
+                            .foregroundStyle(p.action == "connect" ? Color.blue : Color.green)
                             .padding(.top, 1)
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(p.action == "connect" ? "AFM Recommendation: Switch Network" : "AFM Verdict: Current Network Optimal")
+                                Text(p.action == "connect" ? "Recommendation: Switch Wi-Fi Network" : "Verdict: Current Network Optimal")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(.primary)
 
@@ -72,6 +87,7 @@ struct AutoNetworkCard: View {
                                         }
                                     }
                                     .buttonStyle(.borderedProminent)
+                                    .tint(.blue)
                                     .controlSize(.small)
                                     .disabled(isConnecting)
                                 }
@@ -88,14 +104,33 @@ struct AutoNetworkCard: View {
                 .background(Color(nsColor: .controlBackgroundColor).opacity(0.8))
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                // Prioritized Networks Table
+                // Prioritized Networks Table (identified by "\(c.ssid)_\(c.band)_\(c.bssid)" so dual-band/mesh APs stay distinct)
                 if !p.candidates.isEmpty {
+                    let orderedCandidates: [NetworkScanCandidate] = {
+                        var seen = Set<String>()
+                        var out: [NetworkScanCandidate] = []
+                        for ssid in p.prioritizedSSIDs {
+                            for c in p.candidates where c.ssid == ssid {
+                                let rowKey = "\(c.ssid)_\(c.band)_\(c.bssid)"
+                                if seen.insert(rowKey).inserted {
+                                    out.append(c)
+                                }
+                            }
+                        }
+                        for c in p.candidates {
+                            let rowKey = "\(c.ssid)_\(c.band)_\(c.bssid)"
+                            if seen.insert(rowKey).inserted {
+                                out.append(c)
+                            }
+                        }
+                        return out
+                    }()
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Ranked Candidates (Evaluated on Apple Neural Engine):")
+                        Text("Ranked Candidates (Deterministic Signal, Band & Profile Scoring):")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
 
-                        ForEach(Array(p.candidates.prefix(4)), id: \.ssid) { c in
+                        ForEach(Array(orderedCandidates.prefix(6)), id: \.id) { c in
                             HStack(spacing: 8) {
                                 Image(systemName: c.isKnownProfile ? "star.fill" : "wifi")
                                     .font(.system(size: 10))
@@ -125,13 +160,13 @@ struct AutoNetworkCard: View {
                                     .font(.system(size: 10, weight: .medium, design: .rounded))
                                     .foregroundStyle(c.rssi >= -67 ? Color.green : (c.rssi >= -75 ? Color.orange : Color.red))
 
-                                if c.ssid == p.targetSSID && p.action == "connect" {
-                                    Text("AFM Pick")
+                                if c.ssid == p.targetSSID && p.action == "connect" && c.id == orderedCandidates.first(where: { $0.ssid == p.targetSSID })?.id {
+                                    Text("Top Pick")
                                         .font(.system(size: 9, weight: .bold))
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
-                                        .background(Color.purple.opacity(0.2))
-                                        .foregroundStyle(Color.purple)
+                                        .background(Color.blue.opacity(0.18))
+                                        .foregroundStyle(Color.blue)
                                         .clipShape(RoundedRectangle(cornerRadius: 4))
                                 }
                             }
@@ -140,39 +175,14 @@ struct AutoNetworkCard: View {
                     }
                     .padding(.top, 4)
                 }
-            } else {
-                HStack(spacing: 12) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 18))
-                        .foregroundStyle(Color.purple)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Autonomous Environmental Network Order")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Text("Scans all in-range Wi-Fi networks and lets the Apple Foundation Model rank and connect to the most logical target based on known profiles, frequency band, and signal strength.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    Button(action: onScanAndOptimize) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "magnifyingglass")
-                            Text("Scan Networks")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(10)
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
         .padding(16)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+        .background(Color.blue.opacity(0.06))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.blue.opacity(0.22), lineWidth: 1)
+        )
     }
 }

@@ -1,26 +1,10 @@
 import Foundation
 import CoreWLAN
-import FoundationModels
 
-// MARK: - AFM Network Selection Models
+// MARK: - Deterministic Wi-Fi Scan & Roaming Models
 
-@Generable
-public struct AFMNetworkDecision {
-    @Guide(description: "Chosen target SSID to connect to or prioritize, or empty if staying on current network")
-    public var targetSSID: String
-    
-    @Guide(description: "Ordered list of candidate SSIDs ranked from best to worst logical option")
-    public var prioritizedSSIDs: [String]
-    
-    @Guide(description: "Concise plain-English rationale explaining why this network was chosen based on signal strength, known profile status, frequency band, and security")
-    public var explanation: String
-    
-    @Guide(description: "Recommended action: 'connect' (if better target found), 'stay' (if current network is already optimal), or 'none'")
-    public var action: String
-}
-
-public struct NetworkScanCandidate: Codable, Sendable, Identifiable {
-    public var id: String { ssid }
+public struct NetworkScanCandidate: Codable, Sendable, Identifiable, Equatable {
+    public var id: String { "\(ssid)_\(band)_\(bssid)" }
     public var ssid: String
     public var bssid: String
     public var rssi: Int
@@ -28,8 +12,16 @@ public struct NetworkScanCandidate: Codable, Sendable, Identifiable {
     public var band: String
     public var isKnownProfile: Bool
     public var securityType: String
-    
-    public init(ssid: String, bssid: String, rssi: Int, channel: Int, band: String, isKnownProfile: Bool, securityType: String) {
+
+    public init(
+        ssid: String,
+        bssid: String,
+        rssi: Int,
+        channel: Int,
+        band: String,
+        isKnownProfile: Bool,
+        securityType: String
+    ) {
         self.ssid = ssid
         self.bssid = bssid
         self.rssi = rssi
@@ -47,14 +39,16 @@ public struct AutoNetworkPlan: Codable, Sendable {
     public var prioritizedSSIDs: [String]
     public var explanation: String
     public var durationMs: Double
-    
+    public var source: Assessment.Source
+
     public init(
         targetSSID: String? = nil,
         action: String = "stay",
         candidates: [NetworkScanCandidate] = [],
         prioritizedSSIDs: [String] = [],
         explanation: String = "",
-        durationMs: Double = 0
+        durationMs: Double = 0,
+        source: Assessment.Source = .rules
     ) {
         self.targetSSID = targetSSID
         self.action = action
@@ -62,239 +56,410 @@ public struct AutoNetworkPlan: Codable, Sendable {
         self.prioritizedSSIDs = prioritizedSSIDs
         self.explanation = explanation
         self.durationMs = durationMs
+        self.source = source
     }
 }
 
-// MARK: - AutoNetworkAdvisor Engine
+// MARK: - AutoNetworkAdvisor Engine (100% Deterministic Swift Scoring)
 
 public enum AutoNetworkAdvisor {
 
-    public static let afmInstructions = """
-    You are NetPilot's Autonomous Roaming & Network Selection Engine running privately on the Apple Neural Engine.
-    Your role is to evaluate available Wi-Fi networks in the environment and determine the most logical connection target.
+    /// Deterministic score for a Wi-Fi scan candidate:
+    /// Known profile > RSSI >= -67 dBm > 5/6 GHz over 2.4 GHz when strong > WPA3/WPA2 over Open.
+    public static func candidateScore(_ c: NetworkScanCandidate) -> Int {
+        var score = 0
+        if c.isKnownProfile {
+            score += 10_000
+        }
 
-    DECISION LOGIC & RULES:
-    1. Known Networks: Always favor known/previously configured networks over unknown networks for security and reliability.
-    2. Signal Quality: Prefer networks with RSSI of -67 dBm or better. Penalize weak networks (worse than -75 dBm).
-    3. Frequency Band: Favor 5 GHz and 6 GHz networks over 2.4 GHz when signal is strong (lower interference and higher throughput).
-    4. Current State: If currently connected and connection is good, prefer staying unless a known network has significantly better band/signal.
-    5. Action: Output 'connect' if a better network should be targeted, 'stay' if currently connected to the best option, or 'none' if no suitable network exists.
-    """
+        // Signal quality tier
+        if c.rssi >= -67 {
+            score += 2_000
+        } else if c.rssi >= -72 {
+            score += 900
+        } else if c.rssi >= -78 {
+            score += 200
+        } else {
+            score -= 600
+        }
 
-    private struct SwiftHelperCandidate: Codable {
-        let ssid: String
-        let rssi: Int
-        let channel: Int
-        let band: String
-        let isKnown: Bool
-        let sec: String?
+        // Frequency band preference when signal is strong enough (>= -72 dBm)
+        let normBand = normalizeBand(c.band)
+        if c.rssi >= -72 {
+            if normBand == "6 GHz" {
+                score += 450
+            } else if normBand == "5 GHz" {
+                score += 350
+            }
+        } else if normBand == "2.4 GHz" && c.rssi >= -78 {
+            // At fringe distances, 2.4 GHz penetrates better than marginal 5/6 GHz
+            score += 60
+        }
+
+        // Security tier
+        let secLower = c.securityType.lowercased()
+        if secLower.contains("wpa3") {
+            score += 120
+        } else if secLower.contains("wpa2") || secLower.contains("secured") || secLower.contains("enterprise") {
+            score += 90
+        } else if secLower.contains("open") {
+            score -= 150
+        }
+
+        // Fine-grained RSSI tiebreaker (-100 ... -20 -> +0 ... +80)
+        score += max(0, min(100, c.rssi + 100))
+        return score
     }
 
-    /// Scans available Wi-Fi networks. Uses a lightweight sub-process runner if the host binary
-    /// lacks location permissions so macOS CoreWLAN returns complete SSID names.
-    public static func scanNetworks() -> [NetworkScanCandidate] {
+    public static func normalizeBand(_ raw: String) -> String {
+        let l = raw.lowercased().replacingOccurrences(of: " ", with: "")
+        if l.contains("6ghz") { return "6 GHz" }
+        if l.contains("5ghz") { return "5 GHz" }
+        if l.contains("2.4ghz") || l.contains("2ghz") { return "2.4 GHz" }
+        return raw.isEmpty ? "2.4 GHz" : raw
+    }
+
+    /// Deduplicates raw mesh / dual-band scan entries by `(ssid, band)` keeping the strongest BSSID per band,
+    /// then sorts deterministically by `candidateScore`.
+    public static func deduplicateAndRank(_ rawCandidates: [NetworkScanCandidate]) -> [NetworkScanCandidate] {
+        var bestBySSIDAndBand: [String: NetworkScanCandidate] = [:]
+        for var c in rawCandidates {
+            guard !c.ssid.isEmpty else { continue }
+            c.band = normalizeBand(c.band)
+            let key = "\(c.ssid)|\(c.band)"
+            if let existing = bestBySSIDAndBand[key] {
+                if candidateScore(c) > candidateScore(existing) || (candidateScore(c) == candidateScore(existing) && c.rssi > existing.rssi) {
+                    bestBySSIDAndBand[key] = c
+                }
+            } else {
+                bestBySSIDAndBand[key] = c
+            }
+        }
+        return bestBySSIDAndBand.values.sorted { a, b in
+            let sa = candidateScore(a)
+            let sb = candidateScore(b)
+            if sa != sb { return sa > sb }
+            if a.rssi != b.rssi { return a.rssi > b.rssi }
+            if a.ssid != b.ssid { return a.ssid < b.ssid }
+            return a.band > b.band
+        }
+    }
+
+    /// Scans available Wi-Fi networks. Uses `system_profiler` fallback only when `CoreWLAN` returns no SSIDs.
+    public static func scanNetworksAsync() async -> [NetworkScanCandidate] {
+        let direct = scanCoreWLANOnly()
+        if !direct.isEmpty { return direct }
+
+        let spRes = await Shell.run("/usr/sbin/system_profiler", ["-json", "SPAirPortDataType"], timeout: 10)
+        guard let data = spRes.output.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = root["SPAirPortDataType"] as? [[String: Any]] else {
+            return []
+        }
+        let conf = CWWiFiClient.shared().interface()?.configuration()
+        let profiles = conf?.networkProfiles.array as? [CWNetworkProfile] ?? []
+        let preferredSSIDs = Set(profiles.compactMap(\.ssid))
+        var spList: [NetworkScanCandidate] = []
+        for entry in arr {
+            if let ifaces = entry["spairport_airport_interfaces"] as? [[String: Any]] {
+                for iface in ifaces {
+                    if let nets = iface["spairport_airport_other_local_wireless_networks"] as? [[String: Any]] {
+                        for n in nets {
+                            guard let name = n["_name"] as? String, !name.isEmpty else { continue }
+                            let rssi = (n["spairport_signal_noise"] as? String).flatMap { Int($0.split(separator: " ").first ?? "") } ?? -70
+                            let chStr = (n["spairport_network_channel"] as? String) ?? ""
+                            let ch = Int(chStr.split(separator: " ").first ?? "") ?? 0
+                            let band: String
+                            if chStr.localizedCaseInsensitiveContains("6GHz") {
+                                band = "6 GHz"
+                            } else if chStr.localizedCaseInsensitiveContains("5GHz") {
+                                band = "5 GHz"
+                            } else if chStr.localizedCaseInsensitiveContains("2GHz") {
+                                band = "2.4 GHz"
+                            } else {
+                                band = ch > 14 ? "5 GHz" : "2.4 GHz"
+                            }
+                            let sec = (n["spairport_security_mode"] as? String) ?? "Secured"
+                            spList.append(NetworkScanCandidate(
+                                ssid: name, bssid: "", rssi: rssi, channel: ch, band: band,
+                                isKnownProfile: preferredSSIDs.contains(name), securityType: sec
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        return deduplicateAndRank(spList)
+    }
+
+    private static func scanCoreWLANOnly() -> [NetworkScanCandidate] {
         guard let iface = CWWiFiClient.shared().interface() else { return [] }
         let conf = iface.configuration()
-        let profiles = conf?.networkProfiles ?? []
-        let preferredSSIDs = Set(profiles.compactMap { ($0 as? CWNetworkProfile)?.ssid })
-
-        // Check if direct in-process scan returns named SSIDs
-        let directScan = (try? iface.scanForNetworks(withName: nil)) ?? []
-        var directNamed: [NetworkScanCandidate] = []
-        var seen = Set<String>()
-
-        for n in directScan {
-            guard let name = n.ssid, !name.isEmpty, !seen.contains(name) else { continue }
-            seen.insert(name)
-            let bandStr = (n.wlanChannel?.channelBand == .band5GHz) ? "5 GHz" : ((n.wlanChannel?.channelBand == .band6GHz) ? "6 GHz" : "2.4 GHz")
-            let secStr = n.supportsSecurity(.none) ? "Open" : (n.supportsSecurity(.wpa3Personal) ? "WPA3 Personal" : "WPA2 Personal")
-            directNamed.append(NetworkScanCandidate(
+        let profiles = conf?.networkProfiles.array as? [CWNetworkProfile] ?? []
+        let preferredSSIDs = Set(profiles.compactMap(\.ssid))
+        let raw = (try? iface.scanForNetworks(withName: nil)) ?? []
+        var out: [NetworkScanCandidate] = []
+        for n in raw {
+            guard let name = n.ssid, !name.isEmpty else { continue }
+            let band = bandName(n.wlanChannel)
+            let sec: String
+            if n.supportsSecurity(.wpa3Personal) || n.supportsSecurity(.wpa3Enterprise) {
+                sec = "WPA3 Personal"
+            } else if n.supportsSecurity(.wpa2Personal) || n.supportsSecurity(.wpa2Enterprise) {
+                sec = "WPA2 Personal"
+            } else if n.supportsSecurity(.none) {
+                sec = "Open"
+            } else {
+                sec = "Secured"
+            }
+            out.append(NetworkScanCandidate(
                 ssid: name,
                 bssid: n.bssid ?? "",
                 rssi: n.rssiValue,
                 channel: n.wlanChannel?.channelNumber ?? 0,
-                band: bandStr,
+                band: band.isEmpty ? "2.4 GHz" : band,
                 isKnownProfile: preferredSSIDs.contains(name),
-                securityType: secStr
+                securityType: sec
             ))
         }
-
-        if !directNamed.isEmpty {
-            return sortedCandidates(directNamed)
-        }
-
-        // Fallback: invoke macOS swift runner which has full CoreWLAN SSID enumeration
-        let script = """
-        import Foundation
-        import CoreWLAN
-        struct C: Codable { let ssid: String; let rssi: Int; let channel: Int; let band: String; let isKnown: Bool; let sec: String }
-        guard let iface = CWWiFiClient.shared().interface() else { exit(0) }
-        let conf = iface.configuration()
-        let profiles = conf?.networkProfiles ?? []
-        let preferred = Set(profiles.compactMap { ($0 as? CWNetworkProfile)?.ssid })
-        let raw = (try? iface.scanForNetworks(withName: nil)) ?? []
-        var seen = Set<String>()
-        var out: [C] = []
-        for n in raw {
-            guard let name = n.ssid, !name.isEmpty, !seen.contains(name) else { continue }
-            seen.insert(name)
-            let band = (n.wlanChannel?.channelBand == .band5GHz) ? "5 GHz" : ((n.wlanChannel?.channelBand == .band6GHz) ? "6 GHz" : "2.4 GHz")
-            let sec = n.supportsSecurity(.none) ? "Open" : (n.supportsSecurity(.wpa3Personal) ? "WPA3 Personal" : "WPA2 Personal")
-            out.append(C(ssid: name, rssi: n.rssiValue, channel: n.wlanChannel?.channelNumber ?? 0, band: band, isKnown: preferred.contains(name), sec: sec))
-        }
-        if let d = try? JSONEncoder().encode(out), let s = String(data: d, encoding: .utf8) { print(s) }
-        """
-
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
-        process.arguments = ["-e", script]
-        process.standardOutput = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            if let list = try? JSONDecoder().decode([SwiftHelperCandidate].self, from: data) {
-                let mapped = list.map {
-                    NetworkScanCandidate(
-                        ssid: $0.ssid,
-                        bssid: "",
-                        rssi: $0.rssi,
-                        channel: $0.channel,
-                        band: $0.band,
-                        isKnownProfile: $0.isKnown,
-                        securityType: $0.sec ?? "Secured"
-                    )
-                }
-                return sortedCandidates(mapped)
-            }
-        } catch {
-            LogCenter.shared.log(.warn, "Subprocess Wi-Fi scan error: \(error)")
-        }
-
-        return []
+        return deduplicateAndRank(out)
     }
 
-    private static func sortedCandidates(_ list: [NetworkScanCandidate]) -> [NetworkScanCandidate] {
-        var sorted = list
-        sorted.sort { a, b in
-            if a.isKnownProfile != b.isKnownProfile {
-                return a.isKnownProfile && !b.isKnownProfile
-            }
-            return a.rssi > b.rssi
-        }
-        return sorted
-    }
-
-    /// Evaluates scanned networks using Apple Foundation Model (AFM) to make logical connection decisions
+    /// Evaluates scanned Wi-Fi networks deterministically in pure Swift (< 1 ms, zero AFM calls).
     public static func decideLogicalOrder(current: HealthSnapshot, candidates: [NetworkScanCandidate]) async -> AutoNetworkPlan {
         let t0 = CFAbsoluteTimeGetCurrent()
-        guard !candidates.isEmpty else {
-            return AutoNetworkPlan(action: "stay", explanation: "No Wi-Fi networks detected in scan range.", durationMs: 0)
-        }
-
-        // Rule-based fallback ranking in case AFM is unavailable
-        let fallbackOrder = candidates.map(\.ssid)
-        let fallbackTarget = candidates.first(where: { $0.isKnownProfile && $0.rssi >= -75 })?.ssid ?? candidates.first?.ssid
-        let isSameAsCurrent = fallbackTarget == current.wifi?.ssid
-
-        guard AFMAdvisor.isAvailable else {
-            let elapsed = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+        let ranked = deduplicateAndRank(candidates)
+        guard let top = ranked.first else {
             return AutoNetworkPlan(
-                targetSSID: isSameAsCurrent ? nil : fallbackTarget,
-                action: isSameAsCurrent ? "stay" : "connect",
-                candidates: candidates,
-                prioritizedSSIDs: fallbackOrder,
-                explanation: "Rule-based order: Prioritized known profiles and signal strength (-67 dBm/5GHz).",
-                durationMs: elapsed
+                action: "none",
+                explanation: "No Wi-Fi networks detected in scan range.",
+                durationMs: 0,
+                source: .rules
             )
         }
 
-        // Build AFM prompt
-        var promptLines: [String] = []
-        promptLines.append("Current Connection:")
-        if let currentSSID = current.wifi?.ssid {
-            promptLines.append("- Connected SSID: \(currentSSID) | RSSI: \(current.wifi?.rssi ?? 0) dBm | Band: \(current.wifi?.band ?? "Unknown") | Status: \(current.grade.label)")
+        var seenSSIDs = Set<String>()
+        var prioritizedSSIDs: [String] = []
+        for c in ranked where seenSSIDs.insert(c.ssid).inserted {
+            prioritizedSSIDs.append(c.ssid)
+        }
+
+        let currentSSID = current.wifi?.ssid
+        let currentRSSI = current.wifi?.rssi ?? 0
+        let currentBand = normalizeBand(current.wifi?.band ?? "")
+        let ssidRedacted = (currentSSID == nil || currentSSID?.isEmpty == true) && current.hasIP && current.wifi?.associated == true
+
+        let action: String
+        let targetSSID: String?
+        let explanation: String
+
+        if !current.transport.usesWiFi && current.hasIP && current.grade == .good {
+            action = "stay"
+            targetSSID = nil
+            explanation = "Currently connected via healthy wired Ethernet (\(current.serviceName)). Top nearby Wi-Fi backup is '\(top.ssid)' (\(top.band), \(top.rssi) dBm)."
+        } else if ssidRedacted && current.grade == .good && currentRSSI >= -70 {
+            action = "stay"
+            targetSSID = nil
+            explanation = "Current Wi-Fi link is healthy (\(currentRSSI) dBm, \(current.grade.shortLabel)); active SSID is hidden by Location Services, so staying connected."
+        } else if let curName = currentSSID, !curName.isEmpty {
+            if curName == top.ssid {
+                action = "stay"
+                targetSSID = nil
+                explanation = "Already connected to top-ranked known network '\(curName)' (\(top.band), \(top.rssi) dBm, \(top.securityType))."
+            } else if current.grade == .good && currentRSSI >= -67 && (currentBand == "5 GHz" || currentBand == "6 GHz") {
+                action = "stay"
+                targetSSID = nil
+                explanation = "Current connection '\(curName)' already has strong \(currentBand) signal (\(currentRSSI) dBm) and healthy internet; no roam needed."
+            } else if top.isKnownProfile && top.rssi >= -75 && (current.grade != .good || top.rssi >= currentRSSI + 8 || (currentBand == "2.4 GHz" && top.band != "2.4 GHz" && top.rssi >= -67)) {
+                action = "connect"
+                targetSSID = top.ssid
+                explanation = "Recommend switching from '\(curName)' (\(currentRSSI) dBm) to saved network '\(top.ssid)' (\(top.band), \(top.rssi) dBm, \(top.securityType)) for stronger signal and higher throughput."
+            } else {
+                action = "stay"
+                targetSSID = nil
+                explanation = "Staying on '\(curName)' (\(currentRSSI) dBm); no saved candidate offers a materially stronger link (top scanned: '\(top.ssid)' at \(top.rssi) dBm)."
+            }
         } else {
-            promptLines.append("- Connected SSID: None (Disconnected / Offline)")
+            // Disconnected / offline or weak unassociated state
+            if let bestKnown = ranked.first(where: { $0.isKnownProfile && $0.rssi >= -80 }) {
+                action = "connect"
+                targetSSID = bestKnown.ssid
+                explanation = "Selected saved network '\(bestKnown.ssid)' (\(bestKnown.band), \(bestKnown.rssi) dBm, \(bestKnown.securityType)) as the strongest known recovery option."
+            } else if top.rssi >= -78 {
+                action = "connect"
+                targetSSID = top.ssid
+                explanation = "No saved profiles in range; '\(top.ssid)' (\(top.band), \(top.rssi) dBm, \(top.securityType)) has the strongest available signal."
+            } else {
+                action = "none"
+                targetSSID = nil
+                explanation = "All detected Wi-Fi networks have very weak signal (best: '\(top.ssid)' at \(top.rssi) dBm)."
+            }
         }
 
-        promptLines.append("\nAvailable Scanned Networks:")
-        for (idx, c) in candidates.prefix(8).enumerated() {
-            promptLines.append("\(idx + 1). SSID: \(c.ssid) | RSSI: \(c.rssi) dBm | Band: \(c.band) | Known Profile: \(c.isKnownProfile ? "Yes" : "No") | Security: \(c.securityType)")
-        }
+        let elapsed = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+        NetPilotLogger.shared.log(.info, .roam, ms: elapsed, fields: [
+            LogField("event", "wifi_rank_complete"),
+            LogField("action", action),
+            LogField("target_ssid", targetSSID ?? "-"),
+            LogField("candidates", "\(ranked.count)"),
+            LogField("ms", String(format: "%.1f", elapsed)),
+        ])
 
-        let prompt = promptLines.joined(separator: "\n")
-
-        do {
-            let session = LanguageModelSession(instructions: afmInstructions)
-            let resp = try await session.respond(
-                to: prompt,
-                generating: AFMNetworkDecision.self,
-                options: GenerationOptions(temperature: 0.1)
-            ).content
-
-            let elapsed = (CFAbsoluteTimeGetCurrent() - t0) * 1000
-            let target = resp.targetSSID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let chosenTarget = target.isEmpty ? nil : target
-
-            return AutoNetworkPlan(
-                targetSSID: chosenTarget,
-                action: resp.action,
-                candidates: candidates,
-                prioritizedSSIDs: resp.prioritizedSSIDs,
-                explanation: resp.explanation,
-                durationMs: elapsed
-            )
-        } catch {
-            LogCenter.shared.log(.warn, "AFM network decision error: \(error)")
-            let elapsed = (CFAbsoluteTimeGetCurrent() - t0) * 1000
-            return AutoNetworkPlan(
-                targetSSID: isSameAsCurrent ? nil : fallbackTarget,
-                action: isSameAsCurrent ? "stay" : "connect",
-                candidates: candidates,
-                prioritizedSSIDs: fallbackOrder,
-                explanation: "AFM unavailable; defaulted to known networks and strongest signal.",
-                durationMs: elapsed
-            )
-        }
+        return AutoNetworkPlan(
+            targetSSID: targetSSID,
+            action: action,
+            candidates: ranked,
+            prioritizedSSIDs: prioritizedSSIDs,
+            explanation: explanation,
+            durationMs: elapsed,
+            source: .rules
+        )
     }
 
-    /// Automatically executes connection to the AFM-chosen network
-    public static func executeConnect(to targetSSID: String, interface: String = "en0") async -> CommandExecutionResult {
-        LogCenter.shared.log(.exec, "Auto-connecting to target network: \(targetSSID)")
-        
-        // 1. Move target network to top priority in macOS preferred wireless list
-        let rmCmd = "networksetup -removepreferredwirelessnetwork '\(interface)' '\(targetSSID)' 2>/dev/null || true"
-        let addCmd = "networksetup -addpreferredwirelessnetworkatindex '\(interface)' '\(targetSSID)' 0 WPA2Personal 2>/dev/null || true"
-        _ = await Shell.run("/bin/zsh", ["-c", "\(rmCmd); \(addCmd)"], timeout: 6)
+    // MARK: - Roam execution (cooldown + outcome logging)
 
-        // 2. Trigger join via native networksetup
-        let joinCmd = "networksetup -setairportnetwork '\(interface)' '\(targetSSID)' 2>&1"
-        let joinRes = await Shell.run("/bin/zsh", ["-c", joinCmd], timeout: 12)
+    private final class CooldownStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastJoin: [String: Date] = [:]
+        func recentJoin(_ ssid: String, within seconds: TimeInterval) -> TimeInterval? {
+            lock.lock(); defer { lock.unlock() }
+            guard let d = lastJoin[ssid] else { return nil }
+            let age = Date().timeIntervalSince(d)
+            return age < seconds ? age : nil
+        }
+        func markJoined(_ ssid: String) { lock.lock(); lastJoin[ssid] = Date(); lock.unlock() }
+    }
+    private static let cooldowns = CooldownStore()
 
-        if joinRes.status == 0 && !joinRes.output.contains("Failed") && !joinRes.output.contains("Error") {
-            LogCenter.shared.log(.exec, "Successfully joined \(targetSSID)")
-            return CommandExecutionResult(exitCode: 0, output: "Connected to \(targetSSID)", durationMs: joinRes.durationMs, succeeded: true)
+    /// Never re-join the same SSID within this window after a successful join.
+    public static let roamCooldownSeconds: TimeInterval = 60
+
+    /// Resolves the Mac's actual Wi-Fi BSD device (`en0` etc.), never returning an Ethernet interface.
+    public static func resolveWiFiBSDDevice() -> String {
+        if let cwName = CWWiFiClient.shared().interface()?.interfaceName, !cwName.isEmpty {
+            return cwName
+        }
+        return CommandExecutor.resolvePlaceholders().wifiDevice
+    }
+
+    /// Builds safe argument array for `networksetup -setairportnetwork` (zero shell interpolation).
+    public static func networksetupJoinArguments(interface: String, targetSSID: String) -> [String] {
+        ["-setairportnetwork", interface, targetSSID]
+    }
+
+    /// Executes a connection to the chosen network.
+    public static func executeConnect(
+        to targetSSID: String,
+        interface: String? = nil,
+        trigger: String = "user_click",
+        target: NetworkScanCandidate? = nil,
+        runID: String? = nil
+    ) async -> CommandExecutionResult {
+        let log = NetPilotLogger.shared
+        let wifiIface = interface ?? resolveWiFiBSDDevice()
+        let wifi = CWWiFiClient.shared().interface()
+        let beforeSSID = wifi?.ssid() ?? "<redacted>"
+        let beforeRSSI = wifi?.rssiValue() ?? 0
+        let beforeBand = wifi.map { Self.bandName($0.wlanChannel()) } ?? ""
+
+        var base: [LogField] = [
+            LogField("trigger", trigger),
+            LogField("iface", wifiIface),
+            LogField("from_ssid", beforeSSID),
+            LogField("from_rssi", "\(beforeRSSI)dBm"),
+            LogField("from_band", beforeBand),
+            LogField("target_ssid", targetSSID),
+        ]
+        if let t = target {
+            base.append(LogField("target_rssi", "\(t.rssi)dBm"))
+            base.append(LogField("target_band", t.band))
+            base.append(LogField("target_security", t.securityType))
         }
 
-        // 3. Fallback: cycle Wi-Fi power to let macOS auto-join top preferred network
-        LogCenter.shared.log(.exec, "Re-associating via Wi-Fi radio cycle...")
-        let cycleCmd = "networksetup -setairportpower '\(interface)' off && sleep 1 && networksetup -setairportpower '\(interface)' on"
-        let cycleRes = await Shell.run("/bin/zsh", ["-c", cycleCmd], timeout: 8)
+        if let age = cooldowns.recentJoin(targetSSID, within: roamCooldownSeconds) {
+            log.log(.notice, .roam, run: runID, fields: base + [
+                LogField("radio_cycle", "false"),
+                LogField("result", "skipped: cooldown"),
+                LogField("last_join_s_ago", String(format: "%.0f", age)),
+                LogField("cooldown_s", String(format: "%.0f", roamCooldownSeconds)),
+            ])
+            return CommandExecutionResult(exitCode: 0, output: "Skipped: already joined \(targetSSID) \(Int(age))s ago (cooldown).",
+                                          durationMs: 0, succeeded: true)
+        }
 
-        // Wait for association
-        try? await Task.sleep(nanoseconds: 2_500_000_000)
-        
-        let currentSSID = CWWiFiClient.shared().interface()?.ssid()
-        let success = currentSSID == targetSSID || currentSSID != nil
-        
+        let t0 = CFAbsoluteTimeGetCurrent()
+
+        // 1. Trigger join via native networksetup with argument array (no shell interpolation, no destructive profile rewrite)
+        let joinRes = await Shell.run("/usr/sbin/networksetup", networksetupJoinArguments(interface: wifiIface, targetSSID: targetSSID), timeout: 12)
+
+        if joinRes.status == 0 && !joinRes.output.contains("Failed") && !joinRes.output.contains("Error") {
+            cooldowns.markJoined(targetSSID)
+            let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+            log.log(.info, .roam, run: runID, ms: ms, fields: base + [
+                LogField("radio_cycle", "false"),
+                LogField("result", "success"),
+                LogField("outcome", "joined"),
+                LogField("ms", String(format: "%.0f", ms)),
+            ])
+            return CommandExecutionResult(exitCode: 0, output: "Connected to \(targetSSID)", durationMs: joinRes.durationMs, succeeded: true)
+        }
+        let joinError = LogFmt.oneLine(joinRes.output, max: 200)
+
+        // 2. Fallback: cycle Wi-Fi power via direct argument arrays
+        let offRes = await Shell.run("/usr/sbin/networksetup", ["-setairportpower", wifiIface, "off"], timeout: 5)
+        try? await Task.sleep(for: .seconds(1))
+        let onRes = await Shell.run("/usr/sbin/networksetup", ["-setairportpower", wifiIface, "on"], timeout: 5)
+        let cycleResDuration = offRes.durationMs + onRes.durationMs
+        let cycleResOutput = onRes.output.isEmpty ? offRes.output : onRes.output
+
+        // Wait for association and DHCP IP assignment (up to 6s)
+        var hasIP = false
+        for _ in 0..<8 {
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            let ipCheck = await Shell.run("/usr/sbin/ipconfig", ["getifaddr", wifiIface], timeout: 1.5)
+            if !ipCheck.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                hasIP = true
+                break
+            }
+        }
+
+        let afterIface = CWWiFiClient.shared().interface()
+        let currentSSID = afterIface?.ssid()
+        let success = currentSSID == targetSSID
+        if success { cooldowns.markJoined(targetSSID) }
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+
+        var after: [LogField] = [
+            LogField("radio_cycle", "true"),
+            LogField("result", success ? "success" : "failed"),
+            LogField("outcome", success ? "joined" : "failed"),
+            LogField("to_ssid", currentSSID ?? "<redacted>"),
+            LogField("to_rssi", "\(afterIface?.rssiValue() ?? 0)dBm"),
+            LogField("has_ip", hasIP ? "true" : "false"),
+            LogField("ms", String(format: "%.0f", ms)),
+        ]
+        if !success {
+            let err = joinError.isEmpty ? LogFmt.oneLine(cycleResOutput, max: 200) : joinError
+            after.append(LogField("error", err.isEmpty ? "association did not complete" : err))
+        }
+        log.log(success ? .info : .error, .roam, run: runID, ms: ms, fields: base + after)
+
         return CommandExecutionResult(
             exitCode: success ? 0 : 1,
             output: success ? "Associated with \(currentSSID ?? targetSSID)" : (joinRes.output.isEmpty ? "Failed to associate" : joinRes.output),
-            durationMs: joinRes.durationMs + cycleRes.durationMs,
+            durationMs: joinRes.durationMs + cycleResDuration,
             succeeded: success
         )
+    }
+
+    private static func bandName(_ ch: CWChannel?) -> String {
+        guard let ch else { return "" }
+        switch ch.channelBand {
+        case .band2GHz: return "2.4 GHz"
+        case .band5GHz: return "5 GHz"
+        case .band6GHz: return "6 GHz"
+        case .bandUnknown: return ""
+        @unknown default: return ""
+        }
     }
 }

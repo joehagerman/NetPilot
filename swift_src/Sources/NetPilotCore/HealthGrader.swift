@@ -31,8 +31,9 @@ public enum HealthGrader {
     /// resolver beyond the dish can't answer faster than the round trip.
     public static func dnsStatus(_ ms: Double?, latency: Double?) -> MetricStatus {
         guard let ms else { return .unknown }
+        let goodCutoff = ScutilDNSParser.healthyDNSThresholdMs(linkLatencyMs: latency)
         let base = max(0, (latency ?? 0) - 50)
-        if ms < 80 + base { return .good }
+        if ms < goodCutoff { return .good }
         if ms < 250 + base * 1.5 { return .fair }
         return .poor
     }
@@ -58,27 +59,27 @@ public enum HealthGrader {
         var issues: [HealthIssue] = []
         defer { s.issues = issues }
 
-        if let w = s.wifi, !w.powerOn {
+        if let w = s.wifi, !w.powerOn, !s.hasIP {
             s.grade = .offline
             s.headline = "Wi-Fi is turned off."
             issues.append(.init(id: "wifi_off", status: .poor, title: "Wi-Fi is off",
                                 detail: "Turn Wi-Fi on from Control Center.", fixable: true))
             return
         }
-        guard let ip = s.ip, !ip.isEmpty else {
-            s.grade = .offline
-            let joined = s.wifi?.associated == true
-            s.headline = joined ? "Joined Wi-Fi but no IP address was assigned." : "Not connected to any network."
-            issues.append(.init(id: "no_ip", status: .poor, title: joined ? "No IP address" : "Not connected",
-                                detail: joined ? "The network didn't hand out an address (DHCP)." : "Join a Wi-Fi network.",
-                                fixable: true))
-            return
-        }
-        if ip.hasPrefix("169.254.") {
+        if let ip = s.ip, ip.hasPrefix("169.254."), !s.hasRoutableIPv6 {
             s.grade = .offline
             s.headline = "The router didn't assign an address (self-assigned 169.254.x.x)."
             issues.append(.init(id: "dhcp_failed", status: .poor, title: "DHCP failed",
                                 detail: "Rejoin the network or move closer to the router.", fixable: true))
+            return
+        }
+        guard s.hasIP else {
+            s.grade = .offline
+            let joined = s.wifi?.associated == true
+            s.headline = joined ? "Joined Wi-Fi but no IP address was assigned." : "Not connected to any network."
+            issues.append(.init(id: "no_ip", status: .poor, title: joined ? "No IP address" : "Not connected",
+                                detail: joined ? "The network didn't hand out an address (DHCP)." : "Join a Wi-Fi or Ethernet network.",
+                                fixable: true))
             return
         }
         if s.captivePortal == true {
@@ -94,7 +95,8 @@ public enum HealthGrader {
             return
         }
         let pingOK = s.internetPing?.reachable == true
-        if !pingOK && !s.webReachable {
+        let dnsOK = s.dnsCloudflareMs != nil || s.dnsGoogleMs != nil || s.dnsSystemMs != nil
+        if !pingOK && !s.webReachable && !dnsOK {
             s.grade = .offline
             s.headline = "Connected to the local network, but the internet isn't reachable."
             issues.append(.init(id: "no_internet", status: .poor, title: "No internet beyond the router",
@@ -146,11 +148,35 @@ public enum HealthGrader {
             }
         }
 
-        // Signal
-        let sig = signalStatus(s.wifi?.rssi)
-        if sig == .fair || sig == .poor {
-            issues.append(.init(id: "signal", status: sig, title: "Weak Wi-Fi signal (\(s.wifi?.rssi ?? 0) dBm)",
-                                detail: "Move closer to the access point or switch to a stronger network.", fixable: true))
+        // Layer 1: Branch by physical transport (Ethernet vs Wi-Fi)
+        let phys = s.activeTarget?.physicalTransport ?? (s.transport.usesWiFi ? .wifi : .ethernet)
+        if phys == .ethernet {
+            if let eth = s.ethernetMetrics {
+                if !eth.isActive {
+                    issues.append(.init(id: "eth_inactive", status: .poor, title: "Ethernet link inactive",
+                                        detail: "Check the Ethernet cable or dock connection on \(eth.bsdDevice).", fixable: true))
+                } else {
+                    if eth.duplex == .half {
+                        issues.append(.init(id: "eth_half_duplex", status: .poor, title: "Ethernet running at Half Duplex",
+                                            detail: "Half-duplex negotiation causes collisions and severe throughput drops.", fixable: true))
+                    }
+                    if let spd = eth.linkSpeedMbps, spd < 1000 {
+                        issues.append(.init(id: "eth_slow_link", status: .fair, title: "Ethernet link negotiated \(spd) Mbps",
+                                            detail: "Expected 1 Gbps+; a damaged Cat5e/Cat6 cable or port may be limiting speed.", fixable: false))
+                    }
+                    if eth.totalErrorDelta > 0 {
+                        issues.append(.init(id: "eth_packet_errors", status: .fair, title: "Ethernet frame errors (+\(eth.totalErrorDelta))",
+                                            detail: "Input/output errors or collisions detected on \(eth.bsdDevice).", fixable: true))
+                    }
+                }
+            }
+        } else {
+            // Wi-Fi Signal
+            let sig = signalStatus(s.wifi?.rssi)
+            if sig == .fair || sig == .poor {
+                issues.append(.init(id: "signal", status: sig, title: "Weak Wi-Fi signal (\(s.wifi?.rssi ?? 0) dBm)",
+                                    detail: "Move closer to the access point or switch to a stronger network.", fixable: true))
+            }
         }
 
         // Web fallback when ICMP is blocked
@@ -159,6 +185,28 @@ public enum HealthGrader {
             if w == .fair || w == .poor {
                 issues.append(.init(id: "web_slow", status: w, title: "Slow web response (\(fmt(s.webResponseMs)) ms)",
                                     detail: "This network blocks ping, so latency is measured from a web request.", fixable: false))
+            }
+        }
+
+        if let pr = s.probeResults {
+            if pr.hasStaleProxy {
+                issues.append(.init(id: "stale_proxy", status: .poor, title: "Stale or unreachable proxy",
+                                    detail: "A configured HTTP/HTTPS/SOCKS proxy is unreachable and blocking web traffic.", fixable: true))
+            }
+            if pr.hasBrokenIPv6 {
+                issues.append(.init(id: "broken_ipv6", status: .fair, title: "Broken IPv6 path",
+                                    detail: "IPv6 is configured but unreachable, causing 1-2s connection stalls.", fixable: true))
+            }
+            if pr.hasPathMTUBlackhole {
+                issues.append(.init(id: "mtu_blackhole", status: .fair, title: "Path MTU blackhole",
+                                    detail: "Large packets are being dropped; clamping MTU to 1280 or 1400 stabilizes TLS.", fixable: true))
+            }
+            if let enc = pr.encryptedDNSOverrideName, !enc.isEmpty {
+                let dnsImpaired = (s.dnsSystemMs == nil) || ((s.dnsSystemMs ?? 0) > 120) || (s.captivePortal == true)
+                if dnsImpaired {
+                    issues.append(.init(id: "encrypted_dns_override", status: .fair, title: "Encrypted DNS override (\(enc))",
+                                        detail: "A third-party DoH/DoT or VPN DNS profile is active while DNS lookups are impaired.", fixable: true))
+                }
             }
         }
 

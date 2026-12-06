@@ -1,8 +1,33 @@
-.build/
+# macOS System Files
 .DS_Store
-*.app/
-*.log
-*.pyc
-__pycache__/
-venv/
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Swift Package Manager & Xcode Build Products
+.build/
+swift_src/.build/
+build/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+*.dSYM.zip
+*.dSYM
+*.zip
+*.dmg
+
+# Credentials, Keys & Secrets
+*.pem
+*.key
+*.cer
+*.crt
+*.p12
+*.pfx
 .env
+.env.*
+
+# Logs & Temporary Files
+*.log

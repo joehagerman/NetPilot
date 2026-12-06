@@ -46,18 +46,20 @@ public enum NetworkProfiles {
         }
 
         if let routerIP, let routerMAC {
-            let sig = "IPv4.Router=\(routerIP);IPv4.RouterHardwareAddress=\(routerMAC)"
+            let sig = "IPv4.Router=\(routerIP);IPv4.RouterHardwareAddress=\(normalizeMAC(routerMAC))"
             if let p = all.first(where: { $0.bss.contains { (($0["IPv4NetworkSignature"] as? String) ?? "").lowercased() == sig.lowercased() } }) {
                 return info(p, "router fingerprint")
             }
         }
 
-        // Fallback: the network macOS associated with most recently (within 12 h).
-        let recent = all.compactMap { p in latestAssociation(p).map { (p, $0) } }.max { $0.1 < $1.1 }
-        if let (p, when) = recent, Date().timeIntervalSince(when) < 12 * 3600 {
-            return info(p, "most recent join")
-        }
         return nil
+    }
+
+    /// Key wired/unknown network profile history by `(gatewayMAC, subnetCIDR)` rather than SSID.
+    public static func wiredHistoryKey(gatewayMAC: String?, subnetCIDR: String?) -> String? {
+        guard let mac = gatewayMAC.map(normalizeMAC), !mac.isEmpty,
+              let cidr = subnetCIDR, !cidr.isEmpty else { return nil }
+        return "\(mac)|\(cidr)"
     }
 
     private static func latestAssociation(_ p: Profile) -> Date? {

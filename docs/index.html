@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetPilot v4.0.0 — Native macOS Network Diagnostics</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #131a26;
+      --border: #232f44;
+      --text: #eef2f8;
+      --muted: #9aa7bd;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #152238 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 64px 24px 80px;
+    }
+    header {
+      text-align: center;
+      margin-bottom: 56px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      color: #86efac;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: 48px;
+      letter-spacing: -0.02em;
+      margin: 0 0 14px;
+    }
+    .subtitle {
+      font-size: 19px;
+      color: var(--muted);
+      max-width: 660px;
+      margin: 0 auto 30px;
+    }
+    .cta-row {
+      display: flex;
+      gap: 14px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 13px 22px;
+      border-radius: 10px;
+      font-weight: 600;
+      text-decoration: none;
+      font-size: 15px;
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 18px;
+      margin-top: 40px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 17px;
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    footer {
+      text-align: center;
+      margin-top: 64px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    footer a { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="badge">v4.0.0 · Signed &amp; Apple Notarized · macOS 26.0+ (arm64)</div>
+      <h1>NetPilot</h1>
+      <p class="subtitle">
+        Native macOS network diagnostics, deterministic fault triage, and reversible optimizations powered by Swift 6 and Apple Foundation Models.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/joehagerman/NetPilot/releases/latest/download/NetPilot-v4.0.0-macOS.dmg">
+          Download DMG (Recommended)
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/joehagerman/NetPilot/releases/latest/download/NetPilot-v4.0.0-macOS.zip">
+          Download ZIP
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/joehagerman/NetPilot">
+          View on GitHub
+        </a>
+      </div>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <h3>Traffic-Light Health</h3>
+        <p>Live Wi-Fi &amp; Ethernet monitoring for gateway latency, jitter, packet loss, and link-aware DNS thresholds.</p>
+      </div>
+      <div class="card">
+        <h3>Deterministic + AFM Triage</h3>
+        <p>Healthy links fast-path in &lt;50 ms; degraded links run targeted probes and on-device Apple Intelligence synthesis.</p>
+      </div>
+      <div class="card">
+        <h3>Reversible Fixes</h3>
+        <p>Every optimization captures pre-fix state in RevertStateStore and verifies post-fix impact automatically.</p>
+      </div>
+      <div class="card">
+        <h3>CLI &amp; MCP Server</h3>
+        <p>Includes <code>netpilot</code> CLI and <code>netpilot-mcp</code> stdio JSON-RPC server for agentic diagnostics.</p>
+      </div>
+    </section>
+
+    <footer>
+      <p>Built by Joseph Hagerman · <a href="https://github.com/joehagerman/NetPilot/releases">All Releases</a></p>
+    </footer>
+  </div>
+</body>
+</html>

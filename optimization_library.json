@@ -1,24 +1,2127 @@
 {
-  "version": "1.0.0",
-  "source": "Gemini 3.8 Flash Synthesis",
-  "algorithms": [
+  "schemaVersion": "2.3.0",
+  "generatedAt": "2026-11-29T15:50:00Z",
+  "model": "netpilot-catalog-v2.3",
+  "diagnosedEnvironment": "Apple Silicon macOS Network Playbook",
+  "privilegeTiers": {
+    "none": "Runs silently as the current user without any password prompt.",
+    "admin_conditional": "Runs without a prompt for unlocked macOS admin accounts; prompts for an admin password if system-wide settings are locked or MDM-managed.",
+    "root": "Always requires sudo or macOS Administrator elevation."
+  },
+  "fixes": [
     {
-      "id": "dns_cache_flush",
-      "name": "DNS Cache Flush & mDNS Re-query",
-      "category": "DNS",
-      "impact": "Resolves domain lookup timeouts and stale resolver mappings."
+      "id": "dns_flush_cache",
+      "title": "Flush DNS Cache & Reload mDNSResponder",
+      "category": "dns",
+      "summary": "Clears cached name lookups and sends SIGHUP to mDNSResponder.",
+      "expectedImpact": "Resolves stale or poisoned DNS entries immediately.",
+      "command": "dscacheutil -flushcache; killall -HUP mDNSResponder",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (mDNSResponder reload)",
+      "kind": "refresh",
+      "priority": 10,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
     },
     {
-      "id": "tcp_window_tune",
-      "name": "Satellite & High-Latency TCP Window Expansion",
-      "category": "TCP/IP",
-      "impact": "Expands dynamic receive/send window scaling for multi-hundred millisecond links."
+      "id": "dns_set_resolver",
+      "title": "Set DNS Resolver",
+      "category": "dns",
+      "summary": "Switches DNS on the active network service to a public anycast resolver or restores automatic router DHCP DNS.",
+      "expectedImpact": "Fixes slow or failing domain lookups without dropping Wi-Fi.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 11,
+      "defaultOptionId": "cloudflare",
+      "options": [
+        {
+          "id": "cloudflare",
+          "label": "Cloudflare (1.1.1.1)",
+          "shortLabel": "Cloudflare",
+          "detail": "1.1.1.1, 1.0.0.1 \u2014 low-latency anycast DNS",
+          "command": "networksetup -setdnsservers {active_service} 1.1.1.1 1.0.0.1; dscacheutil -flushcache",
+          "revertCommand": null
+        },
+        {
+          "id": "google",
+          "label": "Google (8.8.8.8)",
+          "shortLabel": "Google",
+          "detail": "8.8.8.8, 8.8.4.4 \u2014 reliable fallback when Cloudflare is blocked",
+          "command": "networksetup -setdnsservers {active_service} 8.8.8.8 8.8.4.4; dscacheutil -flushcache",
+          "revertCommand": null
+        },
+        {
+          "id": "quad9",
+          "label": "Quad9 (9.9.9.9)",
+          "shortLabel": "Quad9",
+          "detail": "9.9.9.9, 149.112.112.112 \u2014 malware-blocking, privacy-focused",
+          "command": "networksetup -setdnsservers {active_service} 9.9.9.9 149.112.112.112; dscacheutil -flushcache",
+          "revertCommand": null
+        },
+        {
+          "id": "opendns",
+          "label": "OpenDNS (208.67.222.222)",
+          "shortLabel": "OpenDNS",
+          "detail": "208.67.222.222, 208.67.220.220 \u2014 Cisco OpenDNS fallback",
+          "command": "networksetup -setdnsservers {active_service} 208.67.222.222 208.67.220.220; dscacheutil -flushcache",
+          "revertCommand": null
+        },
+        {
+          "id": "dhcp",
+          "label": "Automatic (Router DHCP)",
+          "shortLabel": "DHCP",
+          "detail": "Restores local router DNS for captive portals and split-VPN names",
+          "command": "networksetup -setdnsservers {active_service} empty; dscacheutil -flushcache",
+          "revertCommand": null
+        }
+      ],
+      "verifyProbeId": "dns_check_scutil",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "dns"
     },
     {
-      "id": "bssid_auto_roam",
-      "name": "Adaptive BSSID Signal Roam",
-      "category": "Wi-Fi",
-      "impact": "Triggers disassociation from sub-optimal 2.4GHz APs toward preferred 5GHz/6GHz BSSIDs."
+      "id": "dns_clear_search_domains",
+      "title": "Clear Stale DNS Search Domains",
+      "category": "dns",
+      "summary": "Removes leftover corporate or VPN search domains from the active network service.",
+      "expectedImpact": "Eliminates lookup delays on short hostnames.",
+      "command": "networksetup -setsearchdomains {active_service} empty; dscacheutil -flushcache",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 22,
+      "verifyProbeId": "dns_check_scutil",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "search_domains"
+    },
+    {
+      "id": "dns_check_scutil",
+      "title": "Inspect Active macOS DNS Resolvers",
+      "category": "dns",
+      "summary": "Dumps scoped and unscoped resolver tables via scutil.",
+      "expectedImpact": "Reveals VPN split-DNS overrides and active nameserver order.",
+      "command": "scutil --dns",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 30,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dns_check_wifi_servers",
+      "title": "Check Configured DNS Servers",
+      "category": "dns",
+      "summary": "Lists manually assigned DNS servers for the active network service.",
+      "expectedImpact": "Confirms whether static DNS is overriding DHCP.",
+      "command": "networksetup -getdnsservers {active_service}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 31,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dns_check_search_domains",
+      "title": "Check DNS Search Domains",
+      "category": "dns",
+      "summary": "Displays configured DNS search suffixes on the active network service.",
+      "expectedImpact": "Identifies stale corporate domain suffixes.",
+      "command": "networksetup -getsearchdomains {active_service}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 32,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dns_test_system_resolver",
+      "title": "Test System Resolver Lookup",
+      "category": "dns",
+      "summary": "Queries apple.com through macOS's native dscacheutil resolver.",
+      "expectedImpact": "Verifies end-to-end macOS name resolution including /etc/hosts.",
+      "command": "dscacheutil -q host -a name apple.com",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 33,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dns_benchmark_resolver",
+      "title": "Benchmark Public DNS Resolution",
+      "category": "dns",
+      "summary": "Measures direct UDP query time to a public resolver using dig.",
+      "expectedImpact": "Detects if port 53 is blocked/hijacked and compares resolver latency against local gateway DNS.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 34,
+      "defaultOptionId": "cloudflare",
+      "options": [
+        {
+          "id": "cloudflare",
+          "label": "Cloudflare (1.1.1.1)",
+          "shortLabel": "1.1.1.1",
+          "detail": "Direct UDP query to 1.1.1.1",
+          "command": "dig @1.1.1.1 apple.com +stats +time=2 +tries=1",
+          "revertCommand": null
+        },
+        {
+          "id": "google",
+          "label": "Google (8.8.8.8)",
+          "shortLabel": "8.8.8.8",
+          "detail": "Direct UDP query to 8.8.8.8",
+          "command": "dig @8.8.8.8 apple.com +stats +time=2 +tries=1",
+          "revertCommand": null
+        }
+      ],
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dns_check_hosts_file",
+      "title": "Inspect /etc/hosts Overrides",
+      "category": "dns",
+      "summary": "Reads /etc/hosts to check for local domain redirects or blocks.",
+      "expectedImpact": "Catches forgotten dev entries or ad-blocker redirects.",
+      "command": "cat /etc/hosts",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 36,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dns_check_etc_resolv",
+      "title": "Inspect /etc/resolv.conf",
+      "category": "dns",
+      "summary": "Displays POSIX resolver configuration generated by macOS.",
+      "expectedImpact": "Confirms what CLI tools and binaries use for DNS.",
+      "command": "cat /etc/resolv.conf",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 37,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_wdutil_info",
+      "title": "Inspect Live Wi-Fi, BT & AWDL Telemetry (wdutil)",
+      "category": "wifi",
+      "summary": "Runs macOS wdutil info for RSSI, noise, Tx rate, channel, and AWDL state.",
+      "expectedImpact": "Pinpoints RF interference, weak signal, or low PHY rates.",
+      "command": "wdutil info",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (wdutil)",
+      "kind": "diagnostic",
+      "priority": 15,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_wdutil_diagnose",
+      "title": "Capture Wireless Diagnostics Bundle",
+      "category": "wifi",
+      "summary": "Generates a compressed RF and Wi-Fi log bundle in /var/tmp.",
+      "expectedImpact": "Captures deep 802.11 roaming and drop logs for analysis.",
+      "command": "wdutil diagnose -q",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (wdutil)",
+      "kind": "diagnostic",
+      "priority": 60,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 60,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_wdutil_clean",
+      "title": "Clean Old Wireless Diagnostics Logs",
+      "category": "wifi",
+      "summary": "Removes temporary wireless diagnostic captures.",
+      "expectedImpact": "Frees disk space after running wdutil diagnose.",
+      "command": "wdutil clean",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (wdutil)",
+      "kind": "refresh",
+      "priority": 80,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_soft_bounce",
+      "title": "Soft-Bounce Wi-Fi Radio",
+      "category": "wifi",
+      "summary": "Cycles en0 off for 2 seconds and back on to force AP re-association.",
+      "expectedImpact": "Clears stuck 802.11 association or hung EAPOL handshakes.",
+      "command": "networksetup -setairportpower {wifi_device} off; sleep 2; networksetup -setairportpower {wifi_device} on",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "refresh",
+      "priority": 20,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_check_power",
+      "title": "Check Wi-Fi Radio Power State",
+      "category": "wifi",
+      "summary": "Reports whether the en0 Wi-Fi radio is powered On or Off.",
+      "expectedImpact": "Quickly verifies hardware radio state.",
+      "command": "networksetup -getairportpower {wifi_device}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 25,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_check_current_ssid",
+      "title": "Check Current Wi-Fi Network",
+      "category": "wifi",
+      "summary": "Queries the currently associated SSID on en0.",
+      "expectedImpact": "Confirms active wireless association.",
+      "command": "networksetup -getairportnetwork {wifi_device}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 26,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_list_preferred",
+      "title": "List Saved Preferred Wi-Fi Networks",
+      "category": "wifi",
+      "summary": "Displays all saved SSIDs in auto-join priority order.",
+      "expectedImpact": "Identifies stale or conflicting hotel/guest SSIDs.",
+      "command": "networksetup -listpreferredwirelessnetworks {wifi_device}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 27,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_system_profiler_scan",
+      "title": "Scan Local Wi-Fi Spectrum",
+      "category": "wifi",
+      "summary": "Uses system_profiler SPAirPortDataType to list visible SSIDs, channels, and RSSI.",
+      "expectedImpact": "Shows channel congestion and stronger nearby access points.",
+      "command": "system_profiler SPAirPortDataType",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (Location Services needed for unredacted SSIDs)",
+      "kind": "diagnostic",
+      "priority": 28,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_set_awdl",
+      "title": "Set AWDL / AirDrop Interface State",
+      "category": "wifi",
+      "summary": "Temporarily disables awdl0 or re-enables it. Note: macOS AirDrop/Continuity daemons may bring awdl0 back up within seconds unless AirDrop is set to Receiving Off via wifi_open_airdrop_settings.",
+      "expectedImpact": "Eliminates periodic 100-200 ms latency spikes during calls or restores Continuity.",
+      "command": null,
+      "revertCommand": "ifconfig awdl0 up",
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (ifconfig state change)",
+      "kind": "changesSetting",
+      "priority": 24,
+      "defaultOptionId": "down",
+      "options": [
+        {
+          "id": "down",
+          "label": "Disable AWDL (Low Jitter)",
+          "shortLabel": "Disable",
+          "detail": "Brings awdl0 down temporarily (AirDrop daemons may re-enable unless Receiving Off)",
+          "command": "ifconfig awdl0 down",
+          "revertCommand": "ifconfig awdl0 up"
+        },
+        {
+          "id": "up",
+          "label": "Enable AWDL (AirDrop / Continuity)",
+          "shortLabel": "Enable",
+          "detail": "Brings awdl0 back up to restore AirDrop and Continuity",
+          "command": "ifconfig awdl0 up",
+          "revertCommand": "ifconfig awdl0 down"
+        }
+      ],
+      "verifyProbeId": "wifi_check_awdl_state",
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_open_airdrop_settings",
+      "title": "Open AirDrop & Handoff Settings",
+      "category": "wifi",
+      "summary": "Opens System Settings to adjust AirDrop discovery and reduce AWDL spikes.",
+      "expectedImpact": "Lets user disable AirDrop discovery without root commands.",
+      "command": "open 'x-apple.systempreferences:com.apple.AirDrop-Handoff-Settings.extension'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (opens System Settings)",
+      "kind": "opensUI",
+      "priority": 45,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_open_settings",
+      "title": "Open Wi-Fi Settings (Limit IP Tracking / Low Data Mode)",
+      "category": "wifi",
+      "summary": "Opens macOS Wi-Fi Settings to toggle Private Wi-Fi Address, Limit IP Tracking, or Low Data Mode.",
+      "expectedImpact": "Fixes captive logins and throttled hotspot sync.",
+      "command": "open 'x-apple.systempreferences:com.apple.wifi-settings-extension'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (opens System Settings)",
+      "kind": "opensUI",
+      "priority": 40,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_launch_wireless_diag",
+      "title": "Launch Apple Wireless Diagnostics",
+      "category": "wifi",
+      "summary": "Opens Apple's built-in RF monitor and packet capture app.",
+      "expectedImpact": "Enables live signal-to-noise graphing and frame capture.",
+      "command": "open -a 'Wireless Diagnostics'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required to launch (app may prompt when capturing logs)",
+      "kind": "opensUI",
+      "priority": 55,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_check_awdl_state",
+      "title": "Inspect AWDL Interface Status",
+      "category": "wifi",
+      "summary": "Checks if awdl0 is UP and actively running.",
+      "expectedImpact": "Confirms whether AWDL is contributing to jitter.",
+      "command": "ifconfig awdl0",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 46,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "wifi_check_bt_interference",
+      "title": "Inspect Nearby Bluetooth Devices",
+      "category": "wifi",
+      "summary": "Queries Bluetooth controller and nearby device RSSI.",
+      "expectedImpact": "Detects 2.4 GHz coexistence issues and iPhone hotspot proximity.",
+      "command": "system_profiler SPBluetoothDataType",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 47,
+      "supportedTransports": [
+        "wifi"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_renew_en0",
+      "title": "Renew DHCP Lease",
+      "category": "dhcp",
+      "summary": "Requests a fresh DHCP lease on the active network interface.",
+      "expectedImpact": "Fixes stale IP assignments after switching access points.",
+      "command": "ipconfig set {active_device} DHCP",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (ipconfig set)",
+      "kind": "refresh",
+      "priority": 17,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_bootp_reset_en0",
+      "title": "Force BOOTP-to-DHCP Full Lease Reset",
+      "category": "dhcp",
+      "summary": "Forces a complete DHCP discover/offer cycle on the active network interface.",
+      "expectedImpact": "Clears stubborn IP conflicts when standard DHCP renew fails.",
+      "command": "ipconfig set {active_device} BOOTP; ipconfig set {active_device} DHCP",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (ipconfig set)",
+      "kind": "refresh",
+      "priority": 23,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_scutil_refresh",
+      "title": "Trigger SystemConfiguration Interface Refresh",
+      "category": "dhcp",
+      "summary": "Signals macOS SystemConfiguration to refresh the active network interface without dropping the link.",
+      "expectedImpact": "Non-disruptive DHCP and route refresh.",
+      "command": "printf 'add State:/Network/Interface/{active_device}/RefreshConfiguration temporary\\n' | scutil",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (scutil write)",
+      "kind": "refresh",
+      "priority": 21,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_set_wifi_dhcp",
+      "title": "Ensure Active Service Uses Automatic DHCP",
+      "category": "dhcp",
+      "summary": "Reverts any manual static IPv4 configuration on the active network service back to DHCP.",
+      "expectedImpact": "Fixes connectivity when moving off a static-IP lab or office network.",
+      "command": "networksetup -setdhcp {active_service}",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 19,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_check_packet",
+      "title": "Inspect DHCP Lease Packet",
+      "category": "dhcp",
+      "summary": "Displays DHCP server IP, lease time, subnet mask, and router options on the active interface.",
+      "expectedImpact": "Identifies rogue DHCP servers or short venue leases.",
+      "command": "ipconfig getpacket {active_device}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 38,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_check_summary",
+      "title": "Inspect Interface Summary",
+      "category": "dhcp",
+      "summary": "Shows IPv4, IPv6, link status, and radio/media details via ipconfig on the active interface.",
+      "expectedImpact": "Fast single-command overview of en0 state.",
+      "command": "ipconfig getsummary {active_device}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 29,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_check_ipaddr",
+      "title": "Get Active IPv4 Address",
+      "category": "dhcp",
+      "summary": "Prints the current IPv4 address assigned to the active network interface.",
+      "expectedImpact": "Detects 169.254.x.x self-assigned APIPA failures.",
+      "command": "ipconfig getifaddr {active_device}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 39,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_check_subnet",
+      "title": "Get DHCP Subnet Mask",
+      "category": "dhcp",
+      "summary": "Reads the subnet_mask option from the active interface DHCP lease.",
+      "expectedImpact": "Verifies subnet sizing for local LAN reachability.",
+      "command": "ipconfig getoption {active_device} subnet_mask",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 41,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "dhcp_check_router",
+      "title": "Get DHCP Router Option",
+      "category": "dhcp",
+      "summary": "Reads the default router option from the active interface DHCP lease.",
+      "expectedImpact": "Confirms gateway assignment from DHCP.",
+      "command": "ipconfig getoption {active_device} router",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 42,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "iface_list_hardware_ports",
+      "title": "List All Hardware Network Ports",
+      "category": "interface",
+      "summary": "Maps service names (Wi-Fi, USB LAN, Thunderbolt) to BSD devices (en0, en5).",
+      "expectedImpact": "Eliminates guesswork when targeting Ethernet docks or adapters.",
+      "command": "networksetup -listallhardwareports",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 43,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "iface_list_services",
+      "title": "List All Network Services",
+      "category": "interface",
+      "summary": "Lists enabled and disabled macOS network services.",
+      "expectedImpact": "Shows exact service names required by networksetup.",
+      "command": "networksetup -listallnetworkservices",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 44,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "iface_list_service_order",
+      "title": "Check Network Service Priority Order",
+      "category": "interface",
+      "summary": "Displays macOS interface routing priority order.",
+      "expectedImpact": "Detects when an unplugged or local-only adapter outranks Wi-Fi.",
+      "command": "networksetup -listnetworkserviceorder",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 45,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "iface_set_priority",
+      "title": "Set Network Service Priority",
+      "category": "interface",
+      "summary": "Sets whether wired Ethernet or Wi-Fi takes priority in macOS routing order.",
+      "expectedImpact": "Ensures traffic routes over your fastest or internet-connected interface.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 26,
+      "defaultOptionId": "ethernet_first",
+      "options": [
+        {
+          "id": "ethernet_first",
+          "label": "Wired Ethernet First",
+          "shortLabel": "Ethernet First",
+          "detail": "Routes traffic over wired Ethernet dock ahead of Wi-Fi",
+          "command": "networksetup -ordernetworkservices {ethernet_service} {wifi_service}",
+          "revertCommand": "networksetup -ordernetworkservices {wifi_service} {ethernet_service}"
+        },
+        {
+          "id": "wifi_first",
+          "label": "Wi-Fi First",
+          "shortLabel": "Wi-Fi First",
+          "detail": "Prevents local-only Ethernet switches from hijacking internet traffic",
+          "command": "networksetup -ordernetworkservices {wifi_service} {ethernet_service}",
+          "revertCommand": "networksetup -ordernetworkservices {ethernet_service} {wifi_service}"
+        }
+      ],
+      "verifyProbeId": "iface_list_service_order",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "service_order"
+    },
+    {
+      "id": "iface_ifconfig_all",
+      "title": "Dump All Interface Configurations",
+      "category": "interface",
+      "summary": "Runs ifconfig -a to inspect IPs, MTUs, flags, and active link status.",
+      "expectedImpact": "Reveals constrained mode, VPN utun interfaces, and link drops.",
+      "command": "ifconfig -a",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 48,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_set_ipv6_mode",
+      "title": "Set IPv6 Mode",
+      "category": "routing",
+      "summary": "Configures IPv6 on the active network service to Link-Local Only, Automatic, or Off.",
+      "expectedImpact": "Eliminates 1-2s Happy Eyeballs stalls on broken hotel/airline IPv6 or restores dual-stack routing.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 15,
+      "defaultOptionId": "link_local",
+      "options": [
+        {
+          "id": "link_local",
+          "label": "Link-Local Only (Recommended for Hotels/Flights)",
+          "shortLabel": "Link-Local",
+          "detail": "Disables routable IPv6 while keeping Bonjour/AirDrop intact",
+          "command": "networksetup -setv6linklocal {active_service}",
+          "revertCommand": null
+        },
+        {
+          "id": "automatic",
+          "label": "Automatic (Default Dual-Stack)",
+          "shortLabel": "Automatic",
+          "detail": "Restores full IPv6 routing on home, office, and cellular networks",
+          "command": "networksetup -setv6automatic {active_service}",
+          "revertCommand": null
+        },
+        {
+          "id": "off",
+          "label": "Off (Strict IPv4 Only)",
+          "shortLabel": "Off",
+          "detail": "Stops all IPv6 router advertisements on incompatible legacy networks",
+          "command": "networksetup -setv6off {active_service}",
+          "revertCommand": null
+        }
+      ],
+      "verifyProbeId": "route_check_ipv6_default",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "ipv6"
+    },
+    {
+      "id": "route_flush_arp",
+      "title": "Flush Stale ARP Neighbor Table",
+      "category": "routing",
+      "summary": "Clears cached Layer-2 MAC-to-IP mappings after an AP or router handoff.",
+      "expectedImpact": "Fixes unreachable gateway or local printer errors.",
+      "command": "arp -a -d",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (ARP table flush)",
+      "kind": "refresh",
+      "priority": 22,
+      "verifyProbeId": "route_check_arp",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_flush_ndp",
+      "title": "Flush IPv6 Neighbor Discovery Cache",
+      "category": "routing",
+      "summary": "Clears stale IPv6 NDP entries.",
+      "expectedImpact": "Resolves IPv6 next-hop stalls after roaming.",
+      "command": "ndp -c",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (NDP cache flush)",
+      "kind": "refresh",
+      "priority": 58,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_check_default",
+      "title": "Inspect Default Gateway Route",
+      "category": "routing",
+      "summary": "Shows the active default gateway IP and egress interface.",
+      "expectedImpact": "Verifies traffic is exiting the expected interface.",
+      "command": "route -n get default",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 20,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_check_table",
+      "title": "Inspect Full Routing Table",
+      "category": "routing",
+      "summary": "Prints IPv4 and IPv6 kernel routing tables without DNS lookups.",
+      "expectedImpact": "Exposes conflicting VPN or Docker/VM subnet routes.",
+      "command": "netstat -rn",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 49,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_check_arp",
+      "title": "Inspect ARP Neighbor Table",
+      "category": "routing",
+      "summary": "Lists resolved LAN MAC addresses and gateway entries.",
+      "expectedImpact": "Detects incomplete gateway ARP resolution.",
+      "command": "arp -a",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 50,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_check_ndp",
+      "title": "Inspect IPv6 Neighbor Table",
+      "category": "routing",
+      "summary": "Lists IPv6 link-local neighbors and routers.",
+      "expectedImpact": "Verifies IPv6 router advertisement reachability.",
+      "command": "ndp -a",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 51,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_check_nwi",
+      "title": "Inspect macOS Network State (scutil --nwi)",
+      "category": "routing",
+      "summary": "Displays macOS's authoritative network reachability and interface rank.",
+      "expectedImpact": "Shows whether macOS considers the link reachable or constrained.",
+      "command": "scutil --nwi",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 21,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "route_check_ipv6_default",
+      "title": "Inspect Default IPv6 Route",
+      "category": "routing",
+      "summary": "Checks if an IPv6 default gateway is active.",
+      "expectedImpact": "Confirms whether IPv6 is routable on the current network.",
+      "command": "route -n get -inet6 default",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 52,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_set_mtu",
+      "title": "Set Interface MTU Size",
+      "category": "tcp",
+      "summary": "Adjusts the active interface Maximum Transmission Unit to fix Path MTU blackholes or restore default 1500.",
+      "expectedImpact": "Fixes hanging HTTPS/TLS handshakes over hotspots/VPNs or restores full frame throughput.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 24,
+      "defaultOptionId": "1280",
+      "options": [
+        {
+          "id": "1280",
+          "label": "1280 bytes (Hotspot / Hotel Safe)",
+          "shortLabel": "1280",
+          "detail": "Safest floor for broken routers, cellular hotspots, and strict VPNs",
+          "command": "networksetup -setMTU {active_device} 1280",
+          "revertCommand": null
+        },
+        {
+          "id": "1400",
+          "label": "1400 bytes (VPN / WireGuard / PPPoE)",
+          "shortLabel": "1400",
+          "detail": "Avoids tunnel fragmentation with minimal throughput loss",
+          "command": "networksetup -setMTU {active_device} 1400",
+          "revertCommand": null
+        },
+        {
+          "id": "1500",
+          "label": "1500 bytes (Standard Default)",
+          "shortLabel": "1500",
+          "detail": "Restores standard Ethernet frame size for normal networks",
+          "command": "networksetup -setMTU {active_device} 1500",
+          "revertCommand": null
+        }
+      ],
+      "verifyProbeId": "tcp_check_mtu",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "mtu"
+    },
+    {
+      "id": "tcp_set_pmtud_blackhole",
+      "title": "Set Path MTU Blackhole Detection",
+      "category": "tcp",
+      "summary": "Controls automatic TCP MSS step-down when routers drop fragmented packets.",
+      "expectedImpact": "Recovers stalled HTTPS transfers or restores LAN compatibility.",
+      "command": null,
+      "revertCommand": "sysctl -w net.inet.tcp.pmtud_blackhole_detection=1",
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (kernel sysctl write)",
+      "kind": "changesSetting",
+      "priority": 29,
+      "defaultOptionId": "on",
+      "options": [
+        {
+          "id": "on",
+          "label": "Enabled \u2014 macOS Default",
+          "shortLabel": "Enabled",
+          "detail": "pmtud_blackhole_detection=1",
+          "command": "sysctl -w net.inet.tcp.pmtud_blackhole_detection=1",
+          "revertCommand": null
+        },
+        {
+          "id": "off",
+          "label": "Disabled \u2014 LAN Compatibility",
+          "shortLabel": "Disabled",
+          "detail": "pmtud_blackhole_detection=0",
+          "command": "sysctl -w net.inet.tcp.pmtud_blackhole_detection=0",
+          "revertCommand": "sysctl -w net.inet.tcp.pmtud_blackhole_detection=1"
+        }
+      ],
+      "verifyProbeId": "tcp_check_sysctl",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_set_ecn",
+      "title": "Set TCP ECN Mode",
+      "category": "tcp",
+      "summary": "Configures Explicit Congestion Notification (ECN) for TCP connections.",
+      "expectedImpact": "Reduces bufferbloat latency spikes or fixes broken middleboxes.",
+      "command": null,
+      "revertCommand": "sysctl -w net.inet.tcp.ecn=1",
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (kernel sysctl write)",
+      "kind": "changesSetting",
+      "priority": 31,
+      "defaultOptionId": "on",
+      "options": [
+        {
+          "id": "on",
+          "label": "Enabled \u2014 macOS Default",
+          "shortLabel": "Enabled",
+          "detail": "net.inet.tcp.ecn=1",
+          "command": "sysctl -w net.inet.tcp.ecn=1",
+          "revertCommand": null
+        },
+        {
+          "id": "off",
+          "label": "Off \u2014 Fix Broken Middleboxes",
+          "shortLabel": "Off",
+          "detail": "net.inet.tcp.ecn=0",
+          "command": "sysctl -w net.inet.tcp.ecn=0",
+          "revertCommand": "sysctl -w net.inet.tcp.ecn=1"
+        }
+      ],
+      "verifyProbeId": "tcp_check_sysctl",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_window_high_latency",
+      "title": "Expand TCP Window Scaling for High-Latency Links",
+      "category": "tcp",
+      "summary": "Raises TCP window scale factor and auto-buffer ceilings to 16 MB.",
+      "expectedImpact": "Improves throughput on 400+ ms satellite and in-flight links.",
+      "command": "sysctl -w net.inet.tcp.win_scale_factor=8 net.inet.tcp.autorcvbufmax=16777216 net.inet.tcp.autosndbufmax=16777216",
+      "revertCommand": "sysctl -w net.inet.tcp.win_scale_factor=3 net.inet.tcp.autorcvbufmax=4194304 net.inet.tcp.autosndbufmax=4194304",
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (kernel sysctl write)",
+      "kind": "changesSetting",
+      "priority": 32,
+      "verifyProbeId": "tcp_check_sysctl",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_delayed_ack_tune",
+      "title": "Set TCP Delayed ACK Mode",
+      "category": "tcp",
+      "summary": "Sets net.inet.tcp.delayed_ack=3 (macOS adaptive default).",
+      "expectedImpact": "Balances responsiveness and ACK overhead on lossy links.",
+      "command": null,
+      "revertCommand": "sysctl -w net.inet.tcp.delayed_ack=3",
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (kernel sysctl write)",
+      "kind": "changesSetting",
+      "priority": 62,
+      "defaultOptionId": "adaptive",
+      "options": [
+        {
+          "id": "adaptive",
+          "label": "Adaptive \u2014 macOS Default (3)",
+          "shortLabel": "Adaptive",
+          "detail": "net.inet.tcp.delayed_ack=3",
+          "command": "sysctl -w net.inet.tcp.delayed_ack=3",
+          "revertCommand": null
+        },
+        {
+          "id": "immediate",
+          "label": "Immediate ACK (0)",
+          "shortLabel": "Immediate",
+          "detail": "net.inet.tcp.delayed_ack=0",
+          "command": "sysctl -w net.inet.tcp.delayed_ack=0",
+          "revertCommand": "sysctl -w net.inet.tcp.delayed_ack=3"
+        }
+      ],
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_check_mtu",
+      "title": "Check Current Interface MTU",
+      "category": "tcp",
+      "summary": "Reads the configured MTU on the active network interface.",
+      "expectedImpact": "Verifies whether MTU is clamped or at default 1500.",
+      "command": "networksetup -getMTU {active_device}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 53,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_networkquality",
+      "title": "Run Apple networkQuality Responsiveness Test",
+      "category": "tcp",
+      "summary": "Measures download/upload throughput and RPM (bufferbloat under load) in parallel or sequential mode.",
+      "expectedImpact": "Quantifies real-world responsiveness for Zoom and Teams.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (requires internet)",
+      "kind": "diagnostic",
+      "priority": 25,
+      "defaultOptionId": "parallel",
+      "options": [
+        {
+          "id": "parallel",
+          "label": "Parallel Load Test (-v)",
+          "shortLabel": "Parallel",
+          "detail": "Measures simultaneous down/up throughput and loaded RPM",
+          "command": "networkQuality -v",
+          "revertCommand": null
+        },
+        {
+          "id": "sequential",
+          "label": "Sequential Test (-s)",
+          "shortLabel": "Sequential",
+          "detail": "Tests download and upload separately to isolate uplink saturation",
+          "command": "networkQuality -s",
+          "revertCommand": null
+        }
+      ],
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 45,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_check_sysctl",
+      "title": "Inspect Kernel TCP Tuning Parameters",
+      "category": "tcp",
+      "summary": "Reads ECN, PMTUD, and TCP buffer sysctl values.",
+      "expectedImpact": "Audits active kernel TCP stack settings.",
+      "command": "sysctl net.inet.tcp.pmtud_blackhole_detection net.inet.tcp.ecn net.inet.tcp.win_scale_factor net.inet.tcp.autorcvbufmax",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 55,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "tcp_check_retransmits",
+      "title": "Inspect TCP Retransmission & Drop Counters",
+      "category": "tcp",
+      "summary": "Displays kernel TCP protocol statistics via netstat -s.",
+      "expectedImpact": "Confirms silent packet loss or duplicate ACKs.",
+      "command": "netstat -s -p tcp",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 56,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "proxy_disable_all",
+      "title": "Disable Stale HTTP/HTTPS/SOCKS & Auto-Proxies",
+      "category": "proxy",
+      "summary": "Turns off lingering PAC, HTTP, HTTPS, and SOCKS proxies on the active network service.",
+      "expectedImpact": "Restores browser and curl traffic when raw ping already works.",
+      "command": "networksetup -setautoproxystate {active_service} off; networksetup -setwebproxystate {active_service} off; networksetup -setsecurewebproxystate {active_service} off; networksetup -setsocksfirewallproxystate {active_service} off",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 16,
+      "verifyProbeId": "proxy_check_scutil",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "proxy"
+    },
+    {
+      "id": "proxy_disable_auto_discovery",
+      "title": "Disable WPAD Proxy Auto-Discovery",
+      "category": "proxy",
+      "summary": "Turns off automatic proxy discovery (WPAD) on the active network service.",
+      "expectedImpact": "Stops macOS from hunting for non-existent WPAD servers on public Wi-Fi.",
+      "command": "networksetup -setproxyautodiscovery {active_service} off",
+      "revertCommand": "networksetup -setproxyautodiscovery {active_service} on",
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 33,
+      "verifyProbeId": "proxy_check_scutil",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "proxy"
+    },
+    {
+      "id": "proxy_check_scutil",
+      "title": "Inspect Active System Proxy State",
+      "category": "proxy",
+      "summary": "Queries scutil --proxy for active HTTP, HTTPS, SOCKS, and PAC rules.",
+      "expectedImpact": "Immediately spots hijacked or leftover dev/VPN proxies.",
+      "command": "scutil --proxy",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 23,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "proxy_check_web",
+      "title": "Check HTTP Proxy Setting",
+      "category": "proxy",
+      "summary": "Checks if a manual HTTP web proxy is enabled on the active network service.",
+      "expectedImpact": "Verifies port 80 proxy status.",
+      "command": "networksetup -getwebproxy {active_service}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 57,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "proxy_check_socks",
+      "title": "Check SOCKS Proxy Setting",
+      "category": "proxy",
+      "summary": "Checks if an SSH tunnel or SOCKS5 proxy is left enabled on the active network service.",
+      "expectedImpact": "Catches dead localhost SOCKS tunnels.",
+      "command": "networksetup -getsocksfirewallproxy {active_service}",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 58,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "vpn_list_connections",
+      "title": "List Configured macOS VPNs",
+      "category": "vpn",
+      "summary": "Lists native IKEv2/L2TP/VPN services and their connection status.",
+      "expectedImpact": "Identifies stuck or half-connected VPN tunnels.",
+      "command": "scutil --nc list",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 30,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "vpn_check_utun",
+      "title": "Inspect Active VPN Tunnel Interfaces (utun)",
+      "category": "vpn",
+      "summary": "Lists utun interfaces to detect active WireGuard, Tailscale, or corporate VPNs.",
+      "expectedImpact": "Confirms whether traffic is being routed through a tunnel.",
+      "command": "ifconfig | grep -A 3 '^utun'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 34,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "firewall_check_alf",
+      "title": "Check macOS Application Firewall Status",
+      "category": "security",
+      "summary": "Queries socketfilterfw global state and stealth mode.",
+      "expectedImpact": "Verifies if the macOS firewall is blocking inbound local services.",
+      "command": "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate; /usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 59,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "firewall_check_pf",
+      "title": "Check Packet Filter (pf) Firewall Status",
+      "category": "security",
+      "summary": "Checks if macOS PF rules (often used by VPN kill-switches) are active.",
+      "expectedImpact": "Detects stuck VPN kill-switch rules blocking all traffic.",
+      "command": "pfctl -s info",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (pfctl)",
+      "kind": "diagnostic",
+      "priority": 60,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "security_check_net_extensions",
+      "title": "List Active Network System Extensions",
+      "category": "security",
+      "summary": "Lists third-party content filters, DNS proxies, and VPN extensions.",
+      "expectedImpact": "Identifies security agents (Little Snitch, CrowdStrike, Zscaler) intercepting traffic.",
+      "command": "systemextensionsctl list",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 40,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "vpn_open_network_settings",
+      "title": "Open Network & VPN Filters Settings",
+      "category": "vpn",
+      "summary": "Opens macOS Network Settings to toggle VPNs or third-party filters.",
+      "expectedImpact": "Quick GUI access to disable stuck content filters.",
+      "command": "open 'x-apple.systempreferences:com.apple.Network-Settings.extension'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (opens System Settings)",
+      "kind": "opensUI",
+      "priority": 42,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "security_list_listening_ports",
+      "title": "List Local Listening TCP/UDP Ports",
+      "category": "security",
+      "summary": "Shows processes listening on local network ports.",
+      "expectedImpact": "Detects port conflicts or unexpected local proxies.",
+      "command": "lsof -nP -iTCP -sTCP:LISTEN",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (shows current user's processes; sudo for all)",
+      "kind": "diagnostic",
+      "priority": 61,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "captive_full_reset",
+      "title": "Captive Portal Full Network Reset",
+      "category": "captive",
+      "summary": "Clears custom DNS, flushes cache, and renews the DHCP lease on the active network interface.",
+      "expectedImpact": "Forces hotel and airline login pages to appear cleanly.",
+      "command": "networksetup -setdnsservers {active_service} empty; dscacheutil -flushcache; killall -HUP mDNSResponder; ipconfig set {active_device} DHCP",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "root",
+      "authNote": "Requires sudo / macOS Admin Password (mDNSResponder & DHCP renew)",
+      "kind": "refresh",
+      "priority": 12,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "dns"
+    },
+    {
+      "id": "captive_open_signin",
+      "title": "Open Captive Portal Sign-In Page",
+      "category": "captive",
+      "summary": "Opens Apple's plain-HTTP captive portal detection URL in the browser.",
+      "expectedImpact": "Triggers router redirect to the venue sign-in page.",
+      "command": "open 'http://captive.apple.com/hotspot-detect.html'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (opens default browser)",
+      "kind": "opensUI",
+      "priority": 14,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "captive_restart_cna",
+      "title": "Restart Frozen Captive Portal Sheet",
+      "category": "captive",
+      "summary": "Kills a hung Captive Network Assistant window and re-opens the portal URL.",
+      "expectedImpact": "Unfreezes blank white hotel login popups.",
+      "command": "killall 'Captive Network Assistant'; open 'http://captive.apple.com/hotspot-detect.html'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (user-space process)",
+      "kind": "refresh",
+      "priority": 18,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "captive_probe_http",
+      "title": "Probe Captive Portal Redirect via curl",
+      "category": "captive",
+      "summary": "Fetches captive.apple.com headers to detect HTTP 302 redirects.",
+      "expectedImpact": "Confirms whether a captive portal is intercepting HTTP traffic.",
+      "command": "curl -sI -m 3 http://captive.apple.com/hotspot-detect.html",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only HTTP probe)",
+      "kind": "diagnostic",
+      "priority": 24,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "location_list",
+      "title": "List macOS Network Locations",
+      "category": "location",
+      "summary": "Lists saved macOS Network Locations (e.g. Automatic, Work, Travel).",
+      "expectedImpact": "Checks if a non-default location is overriding network settings.",
+      "command": "networksetup -listlocations",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 63,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "location_current",
+      "title": "Check Active Network Location",
+      "category": "location",
+      "summary": "Displays the currently selected macOS Network Location.",
+      "expectedImpact": "Verifies active location profile.",
+      "command": "networksetup -getcurrentlocation",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 64,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "location_switch_automatic",
+      "title": "Switch to 'Automatic' Network Location",
+      "category": "location",
+      "summary": "Switches macOS back to the default Automatic network location.",
+      "expectedImpact": "Escapes misconfigured custom work or lab location profiles.",
+      "command": "networksetup -switchtolocation 'Automatic'",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "changesSetting",
+      "priority": 48,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "captive_check_private_relay",
+      "title": "Check iCloud Private Relay / Proxy State",
+      "category": "captive",
+      "summary": "Checks for active iCloud Private Relay DNS/proxy entries in scutil.",
+      "expectedImpact": "Identifies Private Relay conflicts on restricted corporate/hotel Wi-Fi.",
+      "command": "scutil --dns | grep -i -E 'mask|icloud|relay'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 50,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "bw_pause_sync",
+      "title": "Pause Background macOS / iCloud Sync",
+      "category": "bandwidth",
+      "summary": "Restarts runaway background sync or transfer daemons that saturate hotspot uplink bandwidth.",
+      "expectedImpact": "Frees upload and download capacity for video calls on hotspots and congested Wi-Fi.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (user-space daemons)",
+      "kind": "refresh",
+      "priority": 20,
+      "defaultOptionId": "cloudd",
+      "options": [
+        {
+          "id": "cloudd",
+          "label": "iCloud Sync (cloudd)",
+          "shortLabel": "iCloud",
+          "detail": "Restarts cloudd to halt runaway iCloud uploads",
+          "command": "killall cloudd",
+          "revertCommand": null
+        },
+        {
+          "id": "nsurlsessiond",
+          "label": "Background Transfers (nsurlsessiond)",
+          "shortLabel": "OS / App Store",
+          "detail": "Halts background macOS updates and App Store downloads",
+          "command": "killall nsurlsessiond",
+          "revertCommand": null
+        },
+        {
+          "id": "bird",
+          "label": "iCloud Drive (bird)",
+          "shortLabel": "iCloud Drive",
+          "detail": "Restarts iCloud Drive sync daemon when flooding uplink",
+          "command": "killall bird",
+          "revertCommand": null
+        },
+        {
+          "id": "photolibraryd",
+          "label": "iCloud Photos (photolibraryd)",
+          "shortLabel": "Photos",
+          "detail": "Temporarily halts large photo and video library uploads",
+          "command": "killall photolibraryd",
+          "revertCommand": null
+        },
+        {
+          "id": "all",
+          "label": "All Background Sync Daemons",
+          "shortLabel": "All Sync",
+          "detail": "Restarts cloudd, nsurlsessiond, bird, and photolibraryd together",
+          "command": "killall cloudd; killall nsurlsessiond; killall bird; killall photolibraryd",
+          "revertCommand": null
+        }
+      ],
+      "allowExitCodes": [
+        0,
+        1
+      ],
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "bw_snapshot_nettop",
+      "title": "Snapshot Top Bandwidth Processes (nettop)",
+      "category": "bandwidth",
+      "summary": "Captures a 2-sample live throughput delta per process.",
+      "expectedImpact": "Identifies which app is hogging bandwidth right now.",
+      "command": "nettop -P -L 2 -J bytes_in,bytes_out",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 30,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 15,
+      "revertCapture": "none"
+    },
+    {
+      "id": "bw_check_established_tcp",
+      "title": "List Active Outbound TCP Connections",
+      "category": "bandwidth",
+      "summary": "Lists processes with active ESTABLISHED IPv4 TCP sockets.",
+      "expectedImpact": "Spots runaway sync clients or background updaters.",
+      "command": "lsof -nP -i4TCP -sTCP:ESTABLISHED",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (shows current user's sockets)",
+      "kind": "diagnostic",
+      "priority": 52,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "bw_check_interface_errors",
+      "title": "Check Interface Packet Errors & Collisions",
+      "category": "bandwidth",
+      "summary": "Displays per-interface byte, error, and drop counters via netstat -ib.",
+      "expectedImpact": "Detects failing Ethernet cables, bad dongles, or RF frame errors.",
+      "command": "netstat -ib",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 53,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "bw_check_active_comms_apps",
+      "title": "Check Running Video/Collab Apps",
+      "category": "bandwidth",
+      "summary": "Checks if Zoom, Teams, Slack, or Webex are currently running.",
+      "expectedImpact": "Helps prioritize low-latency tuning during active meetings.",
+      "command": "pgrep -il 'zoom|teams|slack|webex|facetime'",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 54,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "print_check_queues",
+      "title": "Check Configured Printer Queue States",
+      "category": "printers",
+      "summary": "Lists all CUPS printers and whether they are idle, printing, or disabled.",
+      "expectedImpact": "Immediately spots paused or jammed print queues.",
+      "command": "lpstat -p",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 35,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "print_check_uris",
+      "title": "Check Printer Network URIs & IPs",
+      "category": "printers",
+      "summary": "Displays the IP/Bonjour URI for every configured printer.",
+      "expectedImpact": "Confirms whether printers belong to the current subnet.",
+      "command": "lpstat -v",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (read-only)",
+      "kind": "diagnostic",
+      "priority": 36,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "print_unpause_all",
+      "title": "Un-Jam & Re-Enable All Print Queues",
+      "category": "printers",
+      "summary": "Runs cupsenable and cupsaccept on all configured local printers.",
+      "expectedImpact": "Resumes stuck print jobs after reconnecting to the office network.",
+      "command": "lpstat -p",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required for admin/_lpadmin accounts on local queues",
+      "kind": "refresh",
+      "priority": 25,
+      "verifyProbeId": "print_check_queues",
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "bonjour_scan_airprint",
+      "title": "Discover Nearby AirPrint Printers (Bonjour)",
+      "category": "printers",
+      "summary": "Browses local mDNS for _ipp._tcp AirPrint services.",
+      "expectedImpact": "Verifies whether multicast/Bonjour is allowed on the current Wi-Fi.",
+      "command": "dns-sd -B _ipp._tcp local.",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (run with 1.5-2s timeout)",
+      "kind": "diagnostic",
+      "priority": 55,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 2,
+      "revertCapture": "none"
+    },
+    {
+      "id": "bonjour_scan_smb",
+      "title": "Discover Local File Shares (SMB/NAS)",
+      "category": "printers",
+      "summary": "Browses local mDNS for _smb._tcp servers on the LAN.",
+      "expectedImpact": "Verifies local LAN discovery and client isolation status.",
+      "command": "dns-sd -B _smb._tcp local.",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (run with 1.5-2s timeout)",
+      "kind": "diagnostic",
+      "priority": 56,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 2,
+      "revertCapture": "none"
+    },
+    {
+      "id": "probe_ping_edge",
+      "title": "Ping Public Edge Server",
+      "category": "probe",
+      "summary": "Sends 4 ICMP probes to measure edge RTT and packet loss.",
+      "expectedImpact": "Baseline check for raw IPv4 internet reachability and single-provider routing isolation.",
+      "command": null,
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (outbound ICMP)",
+      "kind": "diagnostic",
+      "priority": 15,
+      "defaultOptionId": "cloudflare",
+      "options": [
+        {
+          "id": "cloudflare",
+          "label": "Cloudflare Edge (1.1.1.1)",
+          "shortLabel": "1.1.1.1",
+          "detail": "4 ICMP probes to 1.1.1.1",
+          "command": "ping -c 4 -W 1500 1.1.1.1",
+          "revertCommand": null
+        },
+        {
+          "id": "google",
+          "label": "Google Edge (8.8.8.8)",
+          "shortLabel": "8.8.8.8",
+          "detail": "4 ICMP probes to 8.8.8.8",
+          "command": "ping -c 4 -W 1500 8.8.8.8",
+          "revertCommand": null
+        }
+      ],
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "probe_traceroute_edge",
+      "title": "Trace Network Path to 1.1.1.1",
+      "category": "probe",
+      "summary": "Runs a numeric traceroute (max 15 hops) to locate latency or drops.",
+      "expectedImpact": "Pinpoints whether lag is at the local router, ISP, or upstream hop.",
+      "command": "traceroute -n -m 15 -w 1 1.1.1.1",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (outbound UDP)",
+      "kind": "diagnostic",
+      "priority": 40,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 25,
+      "revertCapture": "none"
+    },
+    {
+      "id": "probe_tcp_443",
+      "title": "Test Outbound HTTPS Port 443 (nc)",
+      "category": "probe",
+      "summary": "Tests raw TCP handshake to 1.1.1.1:443 via netcat.",
+      "expectedImpact": "Separates TCP/firewall blocks from DNS or TLS failures.",
+      "command": "nc -zv -G 3 1.1.1.1 443",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (outbound TCP)",
+      "kind": "diagnostic",
+      "priority": 28,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "probe_https_tls",
+      "title": "Test End-to-End HTTPS & TLS Handshake",
+      "category": "probe",
+      "summary": "Performs a HEAD request to https://www.apple.com via curl.",
+      "expectedImpact": "Verifies DNS, TCP, TLS certificates, and proxy health in one shot.",
+      "command": "curl -sI -m 4 https://www.apple.com",
+      "revertCommand": null,
+      "needsAdmin": false,
+      "privilegeLevel": "none",
+      "authNote": "No password required (outbound HTTPS)",
+      "kind": "diagnostic",
+      "priority": 29,
+      "supportedTransports": [
+        "wifi",
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
+    },
+    {
+      "id": "eth_soft_bounce",
+      "title": "Restart Wired Ethernet Service",
+      "category": "interface",
+      "summary": "Cycles the active wired Ethernet network service off and back on to renegotiate link and DHCP.",
+      "expectedImpact": "Clears stalled Ethernet dock or link states without touching Wi-Fi.",
+      "command": "networksetup -setnetworkserviceenabled {ethernet_service} off; sleep 2; networksetup -setnetworkserviceenabled {ethernet_service} on",
+      "revertCommand": null,
+      "needsAdmin": true,
+      "privilegeLevel": "admin_conditional",
+      "authNote": "Runs without prompt for unlocked admin accounts; prompts if system settings are locked",
+      "kind": "refresh",
+      "priority": 20,
+      "supportedTransports": [
+        "ethernet"
+      ],
+      "timeoutSeconds": 10,
+      "revertCapture": "none"
     }
   ]
 }

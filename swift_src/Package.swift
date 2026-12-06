@@ -9,7 +9,8 @@ let package = Package(
     products: [
         .library(name: "NetPilotCore", targets: ["NetPilotCore"]),
         .executable(name: "netpilot", targets: ["NetPilotCLI"]),
-        .executable(name: "NetPilotApp", targets: ["NetPilotGUI"])
+        .executable(name: "NetPilotApp", targets: ["NetPilotGUI"]),
+        .executable(name: "netpilot-mcp", targets: ["NetPilotMCP"])
     ],
     targets: [
         .target(
@@ -20,7 +21,6 @@ let package = Package(
                 .linkedFramework("FoundationModels"),
                 .linkedFramework("CoreWLAN"),
                 .linkedFramework("Network"),
-                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("SystemConfiguration")
             ]
         ),
@@ -34,10 +34,24 @@ let package = Package(
             dependencies: ["NetPilotCore"],
             path: "Sources/NetPilotGUI"
         ),
+        .target(
+            name: "NetPilotMCPCore",
+            dependencies: ["NetPilotCore"],
+            path: "Sources/NetPilotMCPCore"
+        ),
+        .executableTarget(
+            name: "NetPilotMCP",
+            dependencies: ["NetPilotCore", "NetPilotMCPCore"],
+            path: "Sources/NetPilotMCP"
+        ),
         .testTarget(
             name: "NetPilotCoreTests",
-            dependencies: ["NetPilotCore"],
-            path: "Tests/NetPilotCoreTests"
+            dependencies: ["NetPilotCore", "NetPilotMCPCore"],
+            path: "Tests/NetPilotCoreTests",
+            resources: [
+                .copy("Resources/optimization_library.json"),
+                .copy("Resources/afm_prompts.json")
+            ]
         )
     ]
 )

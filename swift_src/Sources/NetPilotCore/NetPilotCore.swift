@@ -1,10 +1,11 @@
+#if !arch(arm64)
+#error("NetPilot requires Apple Silicon (arm64 / M-series Macs).")
+#endif
+
 import Foundation
-import FoundationModels
-import CoreWLAN
-import Network
 
 public struct NetPilotCore {
     public static func version() -> String {
-        return "2.0 Native Apple Silicon"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.0.0"
     }
 }
