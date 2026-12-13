@@ -1,5 +1,16 @@
 # Changelog
 
+## [4.1.0] - 2026-12-12
+
+### Added
+- **Lease-Based `AFMInferenceGate` & `AFMErrorClassifier` (`AFMCoreHelpers.swift`):** Eliminates spurious `gate_busy` races on back-to-back interactive AFM calls and classifies macOS 26/27 `LanguageModelError` / `GenerationError` cases.
+- **100% Local AFM Extensions (`NetPilotAFMExtensions.swift`):** `analyzeIncidentHistory`, `verifyDisruptiveFixPlan`, `generateEscalationTicket` (with `.permissiveContentTransformations` and pre-scrubbing), `explainBeforeRunCommand`, `explainRoamDecision`, and `#available(macOS 27.0, *)` `diagnoseNetworkScreenshot`.
+- **`HealthSnapshot.effectiveDNSLatencyMs`:** Unifies `resolver.systemDNSLatencyMs ?? dnsSystemMs` across `MetricDelta.compare` and diagnostics.
+
+### Fixed
+- **Wi-Fi SNR Calculation:** Returns `nil` instead of negative SNR when `noise == 0`.
+- **Thermal State Gating:** Background heartbeat escalations skip local AFM when `thermalState` is `.serious` or `.critical`.
+
 ## [4.0.0] - 2026-12-12
 
 ### Added

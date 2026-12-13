@@ -94,7 +94,7 @@ public struct TriagePromptPayload: Codable, Sendable {
         evidence: ParsedEvidence,
         eligibleFixes: [CatalogFix]
     ) -> TriagePromptPayload {
-        let snr = s.wifi.map { $0.rssi != 0 ? ($0.rssi - $0.noise) : 0 }
+        let snr: Int? = s.wifi.flatMap { ($0.rssi != 0 && $0.noise != 0) ? ($0.rssi - $0.noise) : nil }
         let metrics = MetricsSummary(
             interface: s.interface,
             serviceName: s.serviceName,
@@ -417,22 +417,6 @@ public enum NetworkStateChange {
     }
 }
 
-/// Serializes Neural Engine access so timed-out AFM inference cannot stack underneath retries.
-actor AFMInferenceGate {
-    static let shared = AFMInferenceGate()
-    private var inFlight = false
-
-    func tryEnter() -> Bool {
-        guard !inFlight else { return false }
-        inFlight = true
-        return true
-    }
-
-    func exit() {
-        inFlight = false
-    }
-}
-
 public actor DiagnosticPipeline {
     public static let shared = DiagnosticPipeline()
 
@@ -514,13 +498,15 @@ public actor DiagnosticPipeline {
         }
 
         phase = .triaging
+        let thermal = ProcessInfo.processInfo.thermalState
+        let effectiveAllowAFM = enableLocalAFM && (thermal != .serious && thermal != .critical)
         let eval = await escalateToTriage(
             snapshot: snapshot,
             initialSignals: signals,
             trigger: "heartbeat_escalation",
             startTime: t0,
             runLiveProbes: overrideSnapshot == nil,
-            enableLocalAFM: enableLocalAFM
+            enableLocalAFM: effectiveAllowAFM
         )
         await finishPhaseAndDrain()
         return eval

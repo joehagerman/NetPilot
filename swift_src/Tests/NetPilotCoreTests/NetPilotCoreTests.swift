@@ -2316,6 +2316,66 @@ struct FeedHistoryPersistenceTests {
     }
 }
 
+@Suite("AFM Hardening, Gate, Classifier & Incident Extensions Tests")
+struct AFMHardeningTests {
+    @Test("1. AFMInferenceGate lease release prevents spurious gate_busy on back-to-back calls")
+    func testAFMInferenceGateLeaseOrdering() async {
+        let gate = AFMInferenceGate()
+        let r1 = await gate.withLease(priority: .interactive, waitUpTo: .milliseconds(200), deadline: 2.0) { "ok1" }
+        #expect(r1.value == "ok1")
+        #expect(r1.gateBusy == false)
+
+        let r2 = await gate.withLease(priority: .interactive, waitUpTo: .milliseconds(200), deadline: 2.0) { "ok2" }
+        #expect(r2.value == "ok2")
+        #expect(r2.gateBusy == false)
+    }
+
+    @Test("2. HealthSnapshot.effectiveDNSLatencyMs prefers resolver.systemDNSLatencyMs over dnsSystemMs")
+    func testEffectiveDNSLatencyMs() {
+        var snap = HealthSnapshot()
+        snap.dnsSystemMs = 120.0
+        #expect(snap.effectiveDNSLatencyMs == 120.0)
+        snap.resolver = ResolverContext(systemDNSLatencyMs: 14.5)
+        #expect(snap.effectiveDNSLatencyMs == 14.5)
+    }
+
+    @Test("3. AFMErrorClassifier maps nil error to timeout and generic errors cleanly")
+    func testAFMErrorClassifier() {
+        #expect(AFMErrorClassifier.classify(nil).errorKind == "timeout")
+        let err = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Request timed out"])
+        #expect(AFMErrorClassifier.classify(err).errorKind == "timeout")
+    }
+
+    @Test("4. IncidentHistoryAggregator aggregates flaps, DNS slowdowns, and fixes")
+    func testIncidentHistoryAggregator() {
+        let events = [
+            "{\"event\":\"Connection Degraded\"}",
+            "{\"event\":\"triage\",\"signal\":\"dnsHighLatency\"}",
+            "{\"event\":\"fix_verified\"}"
+        ]
+        let digest = IncidentHistoryAggregator.aggregate(events: events, windowLabel: "1h")
+        #expect(digest.totalEvents == 3)
+        #expect(digest.flapCount == 1)
+        #expect(digest.dnsSlowCount == 1)
+        #expect(digest.fixCount == 1)
+    }
+
+    @Test("5. generateEscalationTicket scrubs SSID, MAC, and private IP")
+    func testGenerateEscalationTicketRedaction() async {
+        var snap = HealthSnapshot()
+        snap.transport = .wifi
+        snap.ip = "192.168.1.42"
+        snap.routerMAC = "aa:bb:cc:dd:ee:ff"
+        var w = WiFiLink()
+        w.ssid = "SecretHomeWiFi"
+        snap.wifi = w
+        let ticket = await NetPilotAFMExtensions.generateEscalationTicket(snapshot: snap, assessment: nil, events: [], style: .ispSupport)
+        #expect(!ticket.contains("SecretHomeWiFi"))
+        #expect(!ticket.contains("192.168.1.42"))
+        #expect(!ticket.contains("aa:bb:cc:dd:ee:ff"))
+    }
+}
+
 @Suite("Adaptive & Elastic Energy Polling Policy Tests")
 struct AdaptivePollingPolicyTests {
     @Test("1. Display/system sleep pauses polling completely")

@@ -364,6 +364,10 @@ public struct HealthSnapshot: Codable, Sendable {
     }
     public var hasIP: Bool { hasRoutableIPv4 || hasRoutableIPv6 }
 
+    public var effectiveDNSLatencyMs: Double? {
+        resolver.systemDNSLatencyMs ?? dnsSystemMs
+    }
+
     /// Satellite / in-flight style link: very high but steady latency with little loss.
     public var isHighLatencyLink: Bool {
         guard let l = latencyMs, let loss = lossPct else { return false }
