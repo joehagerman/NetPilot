@@ -22,7 +22,7 @@ rm -rf "$APP_BUNDLE" "$DMG_PATH" "$ZIP_PATH"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp "$BIN_DIR/NetPilotApp" "$APP_BUNDLE/Contents/MacOS/NetPilot"
-cp "$BIN_DIR/netpilot" "$APP_BUNDLE/Contents/MacOS/netpilot"
+cp "$BIN_DIR/netpilot" "$APP_BUNDLE/Contents/MacOS/netpilot-cli"
 cp "$BIN_DIR/netpilot-mcp" "$APP_BUNDLE/Contents/MacOS/netpilot-mcp"
 
 cat << "PLIST" > "$APP_BUNDLE/Contents/Info.plist"
@@ -73,7 +73,7 @@ ditto --norsrc "$APP_BUNDLE" "$STAGING_APP"
 xattr -cr "$STAGING_APP"
 
 echo "[*] Signing nested binaries inside-out with: $SIGNING_IDENTITY"
-codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$STAGING_APP/Contents/MacOS/netpilot"
+codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$STAGING_APP/Contents/MacOS/netpilot-cli"
 codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$STAGING_APP/Contents/MacOS/netpilot-mcp"
 
 echo "[*] Signing $STAGING_APP with hardened runtime + entitlements..."
@@ -109,7 +109,7 @@ echo "[*] Creating notarized ZIP archive: $ZIP_PATH..."
 ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 
 echo "[*] Running final verification checks..."
-codesign --verify --strict --verbose=2 "$APP_BUNDLE/Contents/MacOS/netpilot"
+codesign --verify --strict --verbose=2 "$APP_BUNDLE/Contents/MacOS/netpilot-cli"
 codesign --verify --strict --verbose=2 "$APP_BUNDLE/Contents/MacOS/netpilot-mcp"
 codesign --verify --strict --verbose=2 "$APP_BUNDLE"
 xcrun stapler validate "$APP_BUNDLE"
