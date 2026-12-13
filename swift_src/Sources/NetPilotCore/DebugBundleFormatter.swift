@@ -2,6 +2,7 @@ import Foundation
 
 public struct DebugBundleInput: Sendable {
     public var appVersion: String
+    public var experienceLevel: String
     public var macOSVersion: String
     public var arch: String
     public var generatedAt: Date
@@ -48,6 +49,7 @@ public struct DebugBundleInput: Sendable {
 
     public init(
         appVersion: String,
+        experienceLevel: String = "intermediate",
         macOSVersion: String,
         arch: String,
         generatedAt: Date = Date(),
@@ -89,6 +91,7 @@ public struct DebugBundleInput: Sendable {
         recentJSONLLines: [String]
     ) {
         self.appVersion = appVersion
+        self.experienceLevel = experienceLevel
         self.macOSVersion = macOSVersion
         self.arch = arch
         self.generatedAt = generatedAt
@@ -149,6 +152,7 @@ public enum DebugBundleFormatter {
         parts.append("""
         === 1. RUNTIME, CONFIG & MENU STATE ===
         App Version: \(input.appVersion)
+        Experience Level: \(input.experienceLevel)
         macOS: \(input.macOSVersion)
         Arch: \(input.arch)
         Generated At: \(iso.string(from: input.generatedAt))

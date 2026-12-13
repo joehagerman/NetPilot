@@ -447,6 +447,7 @@ public enum LibraryAssistant {
         catalog: [CatalogFix] = OptimizationCatalog.shared.loadFixes(),
         includeDossier: Bool = true,
         enableAFM: Bool = true,
+        plainEnglishMode: Bool = false,
         dossierProvider: (@Sendable () async -> NetworkDossierReport?)? = nil,
         onStepChange: (@Sendable (String) async -> Void)? = nil
     ) async -> LibraryAssistantResult {
@@ -583,6 +584,9 @@ public enum LibraryAssistant {
                 fallbackUser: "User Question: \(trimmedQ)\n\nLive Telemetry & Mac Network Dossier Digest:\n\(digest)\n\nMatched Solution Library Entries:\n\(hydrated)",
                 fallbackMaxTokens: 320
             )
+            let effectiveSystem = plainEnglishMode
+                ? prompt.system + "\nWrite in warm, plain everyday English for a non-technical user. Avoid networking acronyms (like ICMP, MTU, PHY, BSSID, or shell commands) unless explaining them simply in 1-2 short sentences."
+                : prompt.system
             let entered = await AFMInferenceGate.shared.tryEnter()
             if !entered {
                 failureReason = "gate_busy"
@@ -596,7 +600,7 @@ public enum LibraryAssistant {
                 let explained: LibraryExplainVerdict? = await withDeadline(15.0) {
                     defer { Task { await AFMInferenceGate.shared.exit() } }
                     do {
-                        let session = LanguageModelSession(instructions: prompt.system)
+                        let session = LanguageModelSession(instructions: effectiveSystem)
                         let options = GenerationOptions(temperature: 0.1, maximumResponseTokens: prompt.maxTokens)
                         let response = try await session.respond(to: prompt.user, generating: LibraryExplainVerdict.self, options: options)
                         return response.content

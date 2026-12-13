@@ -19,7 +19,7 @@ struct NetPilotGUIApp: App {
         WindowGroup {
             MainWindowView(vm: appDelegate.vm)
                 .frame(minWidth: 720, idealWidth: 800, minHeight: 380)
-                .navigationTitle("NetPilot")
+                .navigationTitle("")
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
@@ -107,6 +107,17 @@ struct NetPilotGUIApp: App {
 
                 Divider()
 
+                Menu("Dashboard Level") {
+                    Button("Beginner") { appDelegate.vm.experienceLevel = .beginner }
+                        .keyboardShortcut("1", modifiers: [.command, .option])
+                    Button("Intermediate") { appDelegate.vm.experienceLevel = .intermediate }
+                        .keyboardShortcut("2", modifiers: [.command, .option])
+                    Button("Professional") { appDelegate.vm.experienceLevel = .professional }
+                        .keyboardShortcut("3", modifiers: [.command, .option])
+                }
+
+                Divider()
+
                 Button("Show Activity Log") {
                     appDelegate.vm.showLogSheet = true
                 }
@@ -136,6 +147,217 @@ extension ChangeTrend {
         case .faster: return .green
         case .slower: return .red
         case .steady: return .secondary.opacity(0.6)
+        }
+    }
+}
+
+// MARK: - Activity Feed & Tabs
+
+enum DashboardTab: String, CaseIterable, Identifiable {
+    case feed = "Activity Feed"
+    case library = "Solutions Library"
+    var id: String { rawValue }
+}
+
+struct DashboardFeedItem: Identifiable {
+    enum Kind {
+        case evaluation(eval: PipelineEvaluation, trigger: String)
+        case wifiScan(plan: AutoNetworkPlan)
+        case speedTest(result: NetworkQualityResult)
+        case afmAnswer(result: LibraryAssistantResult)
+        case fixImpact(fix: CatalogFix, optionID: String?, revert: Bool, outcome: FixExecutionOutcome, impactText: String)
+        case connectionEvent(title: String, detail: String, grade: HealthGrade)
+        case modeChanged(from: ExperienceLevel, to: ExperienceLevel)
+        case metricsSample(snapshot: HealthSnapshot, previous: HealthSnapshot?, trigger: String)
+    }
+
+    let id: UUID
+    let timestamp: Date
+    let networkLabel: String
+    let kind: Kind
+
+    init(id: UUID = UUID(), timestamp: Date = Date(), networkLabel: String, kind: Kind) {
+        self.id = id
+        self.timestamp = timestamp
+        self.networkLabel = networkLabel
+        self.kind = kind
+    }
+
+    var category: FeedCategory {
+        switch kind {
+        case .evaluation: return .evaluations
+        case .wifiScan: return .wifi
+        case .speedTest: return .speed
+        case .afmAnswer: return .afm
+        case .fixImpact: return .fixes
+        case .connectionEvent: return .events
+        case .modeChanged: return .events
+        case .metricsSample: return .metrics
+        }
+    }
+
+    var title: String {
+        switch kind {
+        case .evaluation(_, let trigger):
+            return trigger == "auto_escalation" ? "Auto-Escalated Evaluation" : "Network Evaluation"
+        case .wifiScan: return "Wi-Fi Scan & Ranking"
+        case .speedTest: return "Speed & Responsiveness"
+        case .afmAnswer: return "AFM Answer"
+        case .fixImpact(let fix, _, let revert, _, _):
+            return revert ? "Reverted: \(fix.title)" : "Applied: \(fix.title)"
+        case .connectionEvent(let title, _, _):
+            return title
+        case .modeChanged(let from, let to):
+            return "View Changed: \(from.brandWordmark) → \(to.brandWordmark)"
+        case .metricsSample(let snap, _, _):
+            return snap.grade.label
+        }
+    }
+
+    func toPersistedRecord() -> PersistedFeedRecord {
+        switch kind {
+        case .metricsSample(let snap, _, let trigger):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .metricsSample,
+                networkLabel: networkLabel,
+                title: title,
+                summary: snap.headline,
+                gradeRaw: String(snap.grade.rawValue),
+                trigger: trigger,
+                latencyMs: snap.latencyMs,
+                lossPct: snap.lossPct,
+                dnsMs: snap.dnsSystemMs,
+                rssi: snap.wifi?.rssi
+            )
+        case .evaluation(let eval, let trigger):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .evaluation,
+                networkLabel: networkLabel,
+                title: title,
+                summary: eval.assessment.verdict,
+                gradeRaw: String(eval.snapshot.grade.rawValue),
+                trigger: trigger
+            )
+        case .wifiScan(let plan):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .wifiScan,
+                networkLabel: networkLabel,
+                title: title,
+                summary: plan.explanation
+            )
+        case .speedTest(let res):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .speedTest,
+                networkLabel: networkLabel,
+                title: title,
+                summary: "\(res.responsivenessRPM) RPM (\(res.rating))",
+                latencyMs: res.idleLatencyMs,
+                dlMbps: res.dlThroughputMbps,
+                ulMbps: res.ulThroughputMbps,
+                rpm: res.responsivenessRPM,
+                bufferbloatLikely: res.bufferbloatLikely
+            )
+        case .afmAnswer(let res):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .afmAnswer,
+                networkLabel: networkLabel,
+                title: title,
+                summary: res.answer,
+                question: res.question,
+                answer: res.answer
+            )
+        case .fixImpact(let fix, let optionID, let revert, _, let impactText):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .fixImpact,
+                networkLabel: networkLabel,
+                title: title,
+                summary: impactText,
+                fixID: fix.id,
+                optionID: optionID,
+                revert: revert
+            )
+        case .connectionEvent(let t, let detail, let grade):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .connectionEvent,
+                networkLabel: networkLabel,
+                title: t,
+                summary: detail,
+                gradeRaw: String(grade.rawValue)
+            )
+        case .modeChanged(let from, let to):
+            return PersistedFeedRecord(
+                id: id,
+                timestamp: timestamp,
+                kind: .modeChanged,
+                networkLabel: networkLabel,
+                title: title,
+                summary: to.shortSubtitle,
+                fromLevelRaw: from.rawValue,
+                toLevelRaw: to.rawValue
+            )
+        }
+    }
+
+    static func fromPersisted(_ rec: PersistedFeedRecord) -> DashboardFeedItem? {
+        switch rec.kind {
+        case .metricsSample:
+            var snap = HealthSnapshot()
+            snap.grade = HealthGrade(rawValue: Int(rec.gradeRaw ?? "") ?? 0) ?? .good
+            snap.headline = rec.summary
+            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .metricsSample(snapshot: snap, previous: nil, trigger: rec.trigger ?? "Auto"))
+        case .speedTest:
+            let rpm = rec.rpm ?? 0
+            let res = NetworkQualityResult(
+                interface: nil,
+                sequential: false,
+                dlThroughputMbps: rec.dlMbps ?? 0,
+                ulThroughputMbps: rec.ulMbps ?? 0,
+                responsivenessRPM: rpm,
+                dlResponsivenessRPM: nil,
+                ulResponsivenessRPM: nil,
+                idleLatencyMs: rec.latencyMs,
+                loadedLatencyMs: rpm > 0 ? (60_000.0 / Double(rpm)) : nil,
+                rating: NetworkQualityResult.rating(forRPM: rpm),
+                bufferbloatLikely: rec.bufferbloatLikely ?? (rpm > 0 && rpm < 200),
+                durationMs: 0
+            )
+            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .speedTest(result: res))
+        case .afmAnswer:
+            let res = LibraryAssistantResult(
+                question: rec.question ?? "",
+                answer: rec.answer ?? rec.summary,
+                matches: [],
+                usedDossier: false,
+                requestedDossierSections: [],
+                source: .rules,
+                note: nil,
+                latencyMs: 0
+            )
+            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .afmAnswer(result: res))
+        case .connectionEvent:
+            let grade = HealthGrade(rawValue: Int(rec.gradeRaw ?? "") ?? 0) ?? .good
+            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .connectionEvent(title: rec.title, detail: rec.summary, grade: grade))
+        case .modeChanged:
+            let from = ExperienceLevel(rawValue: rec.fromLevelRaw ?? 1) ?? .intermediate
+            let to = ExperienceLevel(rawValue: rec.toLevelRaw ?? 1) ?? .intermediate
+            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .modeChanged(from: from, to: to))
+        case .evaluation, .wifiScan, .fixImpact:
+            let grade = HealthGrade(rawValue: Int(rec.gradeRaw ?? "") ?? 0) ?? .good
+            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .connectionEvent(title: rec.title, detail: rec.summary, grade: grade))
         }
     }
 }
@@ -216,15 +438,115 @@ final class AppViewModel {
     var isQueryingDossier: Bool = false
     var dossierStepStatus: String = ""
 
-    var showMenuBarIcon: Bool = UserDefaults.standard.bool(forKey: "netpilot.showMenuBarIcon") {
-        didSet {
-            UserDefaults.standard.set(showMenuBarIcon, forKey: "netpilot.showMenuBarIcon")
+    var showMenuBarIcon: Bool = UserDefaults.standard.bool(forKey: "netpilot.showMenuBarIcon")
+    @ObservationIgnored private var levelCycler: ExperienceLevelCycler = {
+        let initial: ExperienceLevel
+        if let raw = UserDefaults.standard.object(forKey: ExperienceLevel.defaultsKey) as? Int,
+           let lvl = ExperienceLevel(rawValue: raw) {
+            initial = lvl
+        } else {
+            initial = .intermediate
         }
+        return ExperienceLevelCycler(level: initial)
+    }()
+
+    var experienceLevel: ExperienceLevel = {
+        if let raw = UserDefaults.standard.object(forKey: ExperienceLevel.defaultsKey) as? Int,
+           let lvl = ExperienceLevel(rawValue: raw) {
+            return lvl
+        }
+        return .intermediate
+    }() {
+        didSet {
+            guard experienceLevel != oldValue else { return }
+            levelCycler.select(experienceLevel)
+            UserDefaults.standard.set(experienceLevel.rawValue, forKey: ExperienceLevel.defaultsKey)
+            NetPilotLogger.shared.logDataEvent(
+                category: .lifecycle,
+                event: "experience_level_changed",
+                payload: ["level": experienceLevel.displayName.lowercased(), "wordmark": experienceLevel.brandWordmark]
+            )
+            prependFeed(.modeChanged(from: oldValue, to: experienceLevel))
+        }
+    }
+
+    @MainActor
+    func cycleExperienceLevelFromLogo() {
+        let next = levelCycler.advance()
+        experienceLevel = next
     }
 
     var lastEvaluatedAt: Date? = nil
     var lastWiFiScanAt: Date? = nil
     var lastLibraryQueryAt: Date? = nil
+    var networkQualityResult: NetworkQualityResult? = nil
+    var isRunningNetworkQuality: Bool = false
+    var lastNetworkQualityAt: Date? = nil
+    var selectedTab: DashboardTab = .feed
+    var feedItems: [DashboardFeedItem] = []
+    var feedFilter: FeedCategory = .all
+    var showAskAFMComposer: Bool = false
+    var librarySearchText: String = ""
+    var selectedTopologyHop: PacketPathHop? = nil
+
+    private func currentNetworkLabel() -> String {
+        if snapshot.transport == .wifi, let ssid = snapshot.wifi?.ssid, !ssid.isEmpty {
+            return ssid
+        }
+        return snapshot.serviceName.isEmpty ? snapshot.transport.rawValue : snapshot.serviceName
+    }
+
+    private func prependFeed(_ kind: DashboardFeedItem.Kind) {
+        let item = DashboardFeedItem(networkLabel: currentNetworkLabel(), kind: kind)
+        feedItems = FeedHistoryPolicy.prepend(item, to: feedItems)
+        let records = feedItems.map { $0.toPersistedRecord() }
+        Task {
+            await FeedHistoryStore.shared.save(records)
+        }
+    }
+
+    func loadPersistedFeed() async {
+        let records = await FeedHistoryStore.shared.load()
+        let restored = records.compactMap { DashboardFeedItem.fromPersisted($0) }
+        if !restored.isEmpty {
+            feedItems = restored
+        }
+    }
+
+    func clearFeed() {
+        feedItems.removeAll()
+        Task {
+            await FeedHistoryStore.shared.clear()
+        }
+    }
+    var liveLoad: NetworkLoadSample = NetworkLoadSampler.shared.sample()
+
+    func updateLiveLoad() {
+        let iface = snapshot.interface.isEmpty ? nil : snapshot.interface
+        liveLoad = NetworkLoadSampler.shared.sample(interface: iface)
+    }
+
+    func runNetworkQualityTest(sequential: Bool = false) async {
+        guard !isRunningNetworkQuality, !isChecking, !isScanningNetworks else { return }
+        isRunningNetworkQuality = true
+        networkIOStatus = "Running networkQuality..."
+        onPollingContextChanged?()
+        defer {
+            isRunningNetworkQuality = false
+            if networkIOStatus == "Running networkQuality..." {
+                networkIOStatus = "Idle"
+            }
+            onPollingContextChanged?()
+        }
+        let iface = snapshot.interface.isEmpty ? nil : snapshot.interface
+        if let res = await NetworkQualityRunner.run(interface: iface, sequential: sequential) {
+            networkQualityResult = res
+            lastNetworkQualityAt = Date()
+            lastInteractiveActionAt = Date()
+            prependFeed(.speedTest(result: res))
+            selectedTab = .feed
+        }
+    }
     var lastSnapshotAt: Date? = nil
     var lastInteractiveActionAt: Date? = nil
     var pollingMode: PollingMode = .activeFocused
@@ -261,10 +583,22 @@ final class AppViewModel {
             networkIOStatus = "Heartbeat..."
             let allowAFM = (pollingMode == .activeFocused && !ProcessInfo.processInfo.isLowPowerModeEnabled)
             if let eval = await DiagnosticPipeline.shared.runPeriodicHeartbeat(enableLocalAFM: allowAFM) {
+                let prev = self.previousSnapshot
                 applyEvaluation(eval)
+                let change = FeedHistoryPolicy.shouldRecordConnectionChange(previous: prev, current: eval.snapshot)
+                if change.shouldRecord {
+                    prependFeed(.connectionEvent(title: change.title, detail: change.detail, grade: eval.snapshot.grade))
+                }
                 if (!eval.isHealthyFastPath && eval.runID != lastEvaluationRunID) || lastEvaluatedAt == nil {
+                    if !eval.isHealthyFastPath && eval.runID != lastEvaluationRunID {
+                        prependFeed(.evaluation(eval: eval, trigger: "auto_escalation"))
+                    } else {
+                        prependFeed(.metricsSample(snapshot: eval.snapshot, previous: prev, trigger: "Auto"))
+                    }
                     lastEvaluatedAt = Date()
                     lastEvaluationRunID = eval.runID
+                } else {
+                    prependFeed(.metricsSample(snapshot: eval.snapshot, previous: prev, trigger: "Auto"))
                 }
             }
             if phase == .heartbeating { phase = .idle }
@@ -282,6 +616,7 @@ final class AppViewModel {
                 trigger: reason == .launch ? "launch" : "manual"
             )
             applyEvaluation(eval)
+            prependFeed(.evaluation(eval: eval, trigger: reason == .launch ? "launch" : "manual"))
             lastEvaluatedAt = Date()
             lastEvaluationRunID = eval.runID
             if reason == .manual {
@@ -339,6 +674,9 @@ final class AppViewModel {
         self.lastAppliedFix = fix
         self.lastAppliedOptionID = optionID
         self.lastVerification = outcome.verification
+        let impactText = outcome.verification.summary
+        prependFeed(.fixImpact(fix: fix, optionID: optionID, revert: revert, outcome: outcome, impactText: impactText))
+        selectedTab = .feed
         self.lastImpact = outcome.verification.isAFM
             ? "[\(outcome.verification.verdict.uppercased())] \(outcome.verification.summary)"
             : outcome.verification.summary
@@ -381,6 +719,8 @@ final class AppViewModel {
         let currentSnap = self.snapshot
         if let plan = await DiagnosticPipeline.shared.scanNearbyNetworks(currentSnapshot: currentSnap) {
             self.autoPlan = plan
+            prependFeed(.wifiScan(plan: plan))
+            selectedTab = .feed
             self.lastWiFiScanAt = Date()
             self.lastInteractiveActionAt = Date()
             self.onPollingContextChanged?()
@@ -426,7 +766,8 @@ final class AppViewModel {
     }
 
     func openLibraryAssistant() {
-        showNetworkDetails = true
+        selectedTab = .feed
+        showAskAFMComposer = true
         focusLibraryPromptTrigger += 1
     }
 
@@ -445,6 +786,7 @@ final class AppViewModel {
             snapshot: snap,
             dossier: cachedDossier,
             includeDossier: includeDossier,
+            plainEnglishMode: experienceLevel == .beginner,
             dossierProvider: { [weak self] in
                 guard let self else { return nil }
                 await self.loadDossier()
@@ -455,10 +797,13 @@ final class AppViewModel {
             }
         )
         libraryResult = res
+        libraryQuestion = ""
         lastLibraryQueryAt = Date()
         lastInteractiveActionAt = Date()
         libraryStepStatus = ""
         isQueryingLibrary = false
+        prependFeed(.afmAnswer(result: res))
+        selectedTab = .feed
         setAFMReturned()
         onPollingContextChanged?()
     }
@@ -763,6 +1108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLoca
             guard let self else { return }
             NetPilotLogger.shared.logSessionStart(locationAuth: locationAuthString(self.locationManager.authorizationStatus))
             self.vm.capturedRevertKeys = await RevertStateStore.shared.storedCompositeKeys()
+            await self.vm.loadPersistedFeed()
             await self.vm.refresh(.launch)
             self.updateStatusItemAppearance()
         }
@@ -820,7 +1166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLoca
         let windowVisible = mainWindow.map {
             $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)
         } ?? false
-        let isBusy = vm.phase != .idle || vm.isAskingAFM || vm.isConnectingNetwork
+        let isBusy = vm.phase != .idle || vm.isAskingAFM || vm.isConnectingNetwork || vm.isRunningNetworkQuality
         let sinceInteractive = vm.lastInteractiveActionAt.map { Date().timeIntervalSince($0) }
         return PollingContext(
             isDisplayAsleep: isDisplayAsleep,
@@ -1105,6 +1451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLoca
         let intervalStr = decision.intervalSeconds.map { "\(Int($0))s" } ?? "paused"
         let input = DebugBundleInput(
             appVersion: appVer,
+            experienceLevel: vm.experienceLevel.displayName.lowercased(),
             macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             arch: "arm64",
             afmAvailability: AFMAdvisor.availability,
@@ -1394,58 +1741,37 @@ struct MainWindowView: View {
     @Bindable var vm: AppViewModel
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .center, spacing: 10) {
-                    Text({
-                        let isWired = (vm.snapshot.activeTarget?.physicalTransport == .ethernet)
-                            || (!vm.snapshot.transport.usesWiFi && vm.snapshot.transport != .offline)
-                        if isWired {
-                            let speedStr = vm.snapshot.ethernetMetrics?.formattedSpeedAndDuplex
-                            if let speedStr {
-                                return "\(vm.snapshot.serviceName) (\(vm.snapshot.interface)) · \(speedStr)"
-                            }
-                            return "\(vm.snapshot.serviceName) (\(vm.snapshot.interface))"
-                        }
-                        let ssid = vm.snapshot.wifi?.ssid ?? vm.snapshot.profile?.ssid
-                        if let wifi = vm.snapshot.wifi {
-                            let name = (ssid?.isEmpty == false) ? ssid! : "Wi-Fi"
-                            if wifi.channel > 0, !wifi.band.isEmpty {
-                                return "\(name) (\(wifi.band), ch \(wifi.channel))"
-                            }
-                            return name
-                        }
-                        return ssid ?? "Not Connected"
-                    }())
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-
-                    SSIDInfoButton(vm: vm)
-
-                    Button(action: {
-                        Task { await vm.scanAndRankNetworks() }
-                    }) {
-                        HStack(spacing: 4) {
-                            if vm.isScanningNetworks {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("Scanning...")
-                            } else {
-                                Image(systemName: "magnifyingglass")
-                                Text("Scan Networks")
-                            }
-                        }
-                        .font(.system(size: 11, weight: .medium))
+        VStack(spacing: 0) {
+            // Zone 2: Control Strip
+            HStack(alignment: .center, spacing: 10) {
+                Text({
+                    let isWired = (vm.snapshot.activeTarget?.physicalTransport == .ethernet)
+                        || (!vm.snapshot.transport.usesWiFi && vm.snapshot.transport != .offline)
+                    if isWired {
+                        return vm.experienceLevel == .beginner ? "Ethernet" : "\(vm.snapshot.serviceName) (\(vm.snapshot.interface))"
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .help("Scan nearby Wi-Fi networks and rank the best options (⇧⌘S)")
-                    .disabled(vm.isScanningNetworks || vm.isChecking)
+                    let ssid = vm.snapshot.wifi?.ssid ?? vm.snapshot.profile?.ssid
+                    if let wifi = vm.snapshot.wifi {
+                        let name = (ssid?.isEmpty == false) ? ssid! : "Wi-Fi"
+                        if vm.experienceLevel >= .intermediate, wifi.channel > 0, !wifi.band.isEmpty {
+                            return "\(name) (\(wifi.band), ch \(wifi.channel))"
+                        }
+                        return name
+                    }
+                    return ssid ?? "Not Connected"
+                }())
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
 
-                    Spacer()
+                if vm.experienceLevel.showsDossierButton {
+                    SSIDInfoButton(vm: vm)
+                }
 
-                    HStack(spacing: 10) {
+                Spacer()
+
+                if vm.experienceLevel.showsTelemetryStatusPill {
+                    HStack(spacing: 8) {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.arrow.down.circle.fill")
                                 .foregroundStyle(vm.networkIOStatus == "Idle" ? Color.secondary.opacity(0.6) : Color.blue)
@@ -1455,8 +1781,7 @@ struct MainWindowView: View {
                         .foregroundStyle(vm.networkIOStatus == "Idle" ? .secondary : .primary)
                         .help("Polling: \(vm.pollingMode.displayLabel) (\(vm.pollingIntervalSeconds.map { "\(Int($0))s" } ?? "Paused"))")
 
-                        Text("•")
-                            .foregroundStyle(.tertiary)
+                        Text("•").foregroundStyle(.tertiary)
 
                         HStack(spacing: 4) {
                             Image(systemName: "sparkles")
@@ -1465,130 +1790,148 @@ struct MainWindowView: View {
                         }
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(vm.afmState.isBusy ? .primary : .secondary)
-                        .help("Open Solution Library AFM Assistant in Network Details (⌘K)")
-                        .onTapGesture {
-                            vm.openLibraryAssistant()
-                        }
+                        .onTapGesture { vm.openLibraryAssistant() }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 4)
                     .background(Color.primary.opacity(0.04))
                     .clipShape(Capsule())
                 }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
 
-                // 1. 4-Column Live Metrics Grid
+            // Zone 3: Pinned Live Dashboard (Non-Scrolling)
+            VStack(alignment: .leading, spacing: 10) {
                 MetricsGrid(
                     snap: vm.snapshot,
                     prev: vm.previousSnapshot,
                     isRefreshing: vm.isChecking,
-                    isScanning: vm.isScanningNetworks
+                    isScanning: vm.isScanningNetworks,
+                    experienceLevel: vm.experienceLevel
                 )
 
-                // 2. Full-Width Status Glance Banner + Diagnostic / AFM Synthesis Card
-                VStack(alignment: .leading, spacing: 12) {
-                    StatusGlanceCard(snap: vm.snapshot)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    AFMAssessmentCard(
-                        assessment: vm.assessment,
-                        trace: vm.triageTrace,
-                        isChecking: vm.isChecking,
-                        isScanning: vm.isScanningNetworks,
-                        lastCheckedAt: vm.lastEvaluatedAt,
-                        onEvaluate: { Task { await vm.refresh(.manual) } }
-                    )
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                // 3. Scan Networks Card (shows whenever user triggers Scan Networks, even on wired Ethernet)
-                if vm.isScanningNetworks || vm.autoPlan != nil {
-                    AutoNetworkCard(
-                        plan: vm.autoPlan,
-                        isScanning: vm.isScanningNetworks,
-                        isConnecting: vm.isConnectingNetwork,
-                        scanStepStatus: vm.scanStepStatus,
-                        lastScannedAt: vm.lastWiFiScanAt,
-                        onScanAndOptimize: {
-                            Task { await vm.scanAndRankNetworks() }
-                        },
-                        onConnect: { targetSSID in
-                            Task { await vm.autoConnect(to: targetSSID) }
-                        }
-                    )
-                }
-
-                // 4. Recommended Optimizations
-                if let fixes = vm.assessment?.fixes, !fixes.isEmpty {
-                    OptimizationsSection(
-                        fixes: fixes,
-                        snapshot: vm.snapshot,
-                        executingID: vm.executingFixID,
-                        hasRevertCheck: { fix, optID in vm.hasRevertAvailable(for: fix, optionID: optID) }
-                    ) { fix, optID, revert in
-                        Task { await vm.applyFix(fix, optionID: optID, revert: revert) }
-                    }
-                }
-
-                // 5. Collapsible Network Details (Verified Impact + Solution Library)
-                VStack(alignment: .leading, spacing: 12) {
-                    Button(action: {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            vm.showNetworkDetails.toggle()
-                        }
-                    }) {
-                        HStack(spacing: 6) {
-                            Image(systemName: vm.showNetworkDetails ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 12)
-                            Text("Network Details")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if vm.showNetworkDetails {
-                        if !vm.deltas.isEmpty, let impact = vm.lastImpact {
-                            ComparativeDeltaCard(
-                                deltas: vm.deltas,
-                                impact: impact,
-                                verification: vm.lastVerification,
-                                lastAppliedFix: vm.lastAppliedFix,
-                                lastAppliedOptionID: vm.lastAppliedOptionID,
-                                hasRevert: vm.lastAppliedFix.map { vm.hasRevertAvailable(for: $0, optionID: vm.lastAppliedOptionID) } ?? false,
-                                onRevert: { fix, optID in Task { await vm.applyFix(fix, optionID: optID, revert: true) } },
-                                onFollowUp: { fix in Task { await vm.applyFix(fix) } }
-                            )
-                        }
-
-                        LibraryAssistantCard(vm: vm)
-                            .id("library-assistant-card")
-
-                        SolutionLibrarySection(
-                            fixes: OptimizationCatalog.shared.loadFixes(),
-                            recommendedIDs: Set(vm.assessment?.fixes.map(\.id) ?? []),
-                            executingID: vm.executingFixID,
-                            vm: vm
-                        ) { fix, optID in
-                            Task { await vm.applyFix(fix, optionID: optID) }
+                StatusGlanceCard(snap: vm.snapshot, liveLoad: vm.liveLoad, experienceLevel: vm.experienceLevel)
+                    .task {
+                        while !Task.isCancelled {
+                            vm.updateLiveLoad()
+                            try? await Task.sleep(for: .seconds(2))
                         }
                     }
-                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                PinnedPacketPathStrip(vm: vm)
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 18)
-        }
-        .onChange(of: vm.focusLibraryPromptTrigger) { _, _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    proxy.scrollTo("library-assistant-card", anchor: .top)
+            .padding(.bottom, 12)
+
+            // Zone 4: Unified Action Bar + Segmented Tab Switcher + Inline Ask AFM Composer
+            VStack(alignment: .leading, spacing: 8) {
+                Divider()
+                HStack(spacing: 8) {
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.showAskAFMComposer.toggle()
+                        }
+                        if vm.showAskAFMComposer {
+                            vm.focusLibraryPromptTrigger += 1
+                        }
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                            Text(vm.experienceLevel == .beginner ? "Ask NetPilot" : "Ask AFM")
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(vm.showAskAFMComposer ? .purple : .primary)
+                    .controlSize(.small)
+                    .help("Ask Apple Foundation Model about live network telemetry (⌘K)")
+
+                    Button(action: {
+                        Task { await vm.refresh(.manual) }
+                    }) {
+                        HStack(spacing: 4) {
+                            if vm.isChecking {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "checkmark.shield")
+                            }
+                            Text(vm.experienceLevel == .beginner ? "Check Connection" : "Evaluate & Recommend")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(vm.isChecking || vm.isScanningNetworks || vm.isRunningNetworkQuality)
+
+                    Button(action: {
+                        Task { await vm.scanAndRankNetworks() }
+                    }) {
+                        HStack(spacing: 4) {
+                            if vm.isScanningNetworks {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "magnifyingglass")
+                            }
+                            Text(vm.experienceLevel == .beginner ? "Check Wi-Fi" : "Scan Wi-Fi")
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(vm.isScanningNetworks || vm.isChecking || vm.isRunningNetworkQuality)
+
+                    Button(action: {
+                        Task { await vm.runNetworkQualityTest(sequential: false) }
+                    }) {
+                        HStack(spacing: 4) {
+                            if vm.isRunningNetworkQuality {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "speedometer")
+                            }
+                            Text("Speed & RPM")
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(vm.isRunningNetworkQuality || vm.isChecking || vm.isScanningNetworks)
+                    .help("Run macOS networkQuality responsiveness & bufferbloat test")
+
+                    Spacer()
+
+                    Picker("", selection: $vm.selectedTab) {
+                        Text(vm.feedItems.isEmpty ? "Activity Feed" : "Activity Feed (\(vm.feedItems.count))")
+                            .tag(DashboardTab.feed)
+                        Text(vm.experienceLevel == .professional ? "Solutions Library (\(OptimizationCatalog.shared.loadFixes().count))" : "Solutions Library")
+                            .tag(DashboardTab.library)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 260)
                 }
+                .padding(.horizontal, 20)
+
+                if vm.showAskAFMComposer {
+                    InlineAskAFMComposer(vm: vm)
+                        .padding(.horizontal, 20)
+                }
+                Divider()
+            }
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.03))
+
+            // Zone 5: Two-Tab Scrollable Lower Pane
+            if vm.selectedTab == .feed {
+                ActivityFeedTabView(vm: vm)
+            } else {
+                SolutionsLibraryTabView(vm: vm)
             }
         }
-        }
+        .frame(minWidth: 740, idealWidth: 840, minHeight: 560)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(WindowChromeConfigurator())
         .overlay(alignment: .bottomTrailing) {
@@ -1603,19 +1946,29 @@ struct MainWindowView: View {
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItem(placement: .navigation) {
                 Button(action: {
-                    vm.openLibraryAssistant()
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                        Text("Ask AFM")
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        vm.cycleExperienceLevelFromLogo()
                     }
-                    .font(.system(size: 12, weight: .medium))
+                }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text(vm.experienceLevel.brandWordmark)
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(.primary)
+                            .frame(minWidth: 68, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.bordered)
-                .help("Ask Apple Foundation Model about live network telemetry (⌘K)")
-
+                .buttonStyle(.plain)
+                .help("Click to cycle dashboard detail: netpilot (Beginner) → netPILOT (Intermediate) → NETPILOT (Professional)")
+                .accessibilityLabel("NetPilot view mode: \(vm.experienceLevel.displayName)")
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button(action: {
                     Task { await vm.refresh(.manual) }
                 }) {
@@ -1634,7 +1987,7 @@ struct MainWindowView: View {
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Refresh")
                 .help("Refresh live network metrics and re-evaluate connection health (⌘R)")
-                .disabled(vm.isChecking || vm.isScanningNetworks)
+                .disabled(vm.isChecking || vm.isScanningNetworks || vm.isRunningNetworkQuality)
                 .buttonStyle(.borderedProminent)
                 .disabled(vm.isScanningNetworks || vm.isChecking)
             }
@@ -1644,8 +1997,124 @@ struct MainWindowView: View {
 
 // MARK: - 1. Status Glance Card
 
+struct ExperienceLevelSlider: View {
+    @Binding var selection: ExperienceLevel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("View")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            Slider(
+                value: Binding(
+                    get: { Double(selection.rawValue) },
+                    set: { newVal in
+                        let rounded = Int(newVal.rounded())
+                        if let lvl = ExperienceLevel(rawValue: rounded), lvl != selection {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selection = lvl
+                            }
+                        }
+                    }
+                ),
+                in: 0...2,
+                step: 1
+            )
+            .controlSize(.small)
+            .frame(width: 150)
+
+            HStack(spacing: 10) {
+                ForEach(ExperienceLevel.allCases, id: \.rawValue) { level in
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selection = level
+                        }
+                    }) {
+                        Text(level.displayName)
+                            .font(.system(size: 11, weight: selection == level ? .semibold : .regular))
+                            .foregroundStyle(selection == level ? .primary : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Spacer()
+
+            Text(selection.shortSubtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.035))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .help(selection.shortSubtitle)
+    }
+}
+
+struct PinnedPacketPathStrip: View {
+    @Bindable var vm: AppViewModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(PacketPathHop.allCases.enumerated()), id: \.element.id) { idx, hop in
+                let status = PacketPathHop.healthStatus(for: hop, snapshot: vm.snapshot, signals: vm.activeSignals)
+                let dotColor: Color = switch status {
+                case .good: .green
+                case .fair: .orange
+                case .poor: .red
+                case .unknown: .secondary
+                }
+                let isWarning = (status == .fair || status == .poor)
+
+                Button(action: {
+                    vm.selectedTopologyHop = hop
+                    vm.selectedTab = .library
+                    vm.librarySearchText = ""
+                }) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 6, height: 6)
+                        Image(systemName: hop.iconName)
+                            .font(.system(size: 10, weight: .medium))
+                        Text(hop.label(for: vm.experienceLevel))
+                            .font(.system(size: 11, weight: isWarning ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(isWarning ? dotColor.opacity(0.12) : Color.primary.opacity(0.04))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(isWarning ? dotColor.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("\(hop.label(for: vm.experienceLevel)) — Click to view solutions for this hop")
+
+                if idx < PacketPathHop.allCases.count - 1 {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer()
+        }
+        .frame(height: 28)
+    }
+}
+
 struct StatusGlanceCard: View {
     let snap: HealthSnapshot
+    var liveLoad: NetworkLoadSample? = nil
+    var experienceLevel: ExperienceLevel = .intermediate
     @Environment(\.colorScheme) private var colorScheme
 
     var statusSymbol: String {
@@ -1700,12 +2169,64 @@ struct StatusGlanceCard: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                Text(snap.headline)
+                Text(experienceLevel == .beginner ? QualitativeMetricsFormatter.friendlyHeadline(for: snap) : snap.headline)
                     .font(.system(size: 12))
                     .foregroundStyle(.primary.opacity(0.75))
                     .lineSpacing(2)
             }
             Spacer()
+            if let liveLoad {
+                let loadColor: Color = switch liveLoad.grade {
+                case .good: .green
+                case .fair: colorScheme == .dark ? .yellow : Color(red: 0.80, green: 0.62, blue: 0.0)
+                default: .red
+                }
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(loadColor)
+                        .frame(width: 7, height: 7)
+                    Text(String(format: "Load: %@ (↓%.1f ↑%.1f Mbps)", liveLoad.level, liveLoad.rxMbps, liveLoad.txMbps))
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(Capsule())
+            }
+            let latStatus: MetricStatus = (snap.latencyMs ?? 999) < 60 ? .good : ((snap.latencyMs ?? 999) <= 150 ? .fair : .poor)
+            let lossStatus: MetricStatus = (snap.lossPct ?? 0) == 0 ? .good : ((snap.lossPct ?? 0) <= 3 ? .fair : .poor)
+            let dnsCutoff = ScutilDNSParser.healthyDNSThresholdMs(linkLatencyMs: snap.latencyMs)
+            let dnsStatus: MetricStatus = (snap.dnsSystemMs ?? 999) <= dnsCutoff ? .good : ((snap.dnsSystemMs ?? 999) <= 250 ? .fair : .poor)
+            let sigStatus: MetricStatus = {
+                if let w = snap.wifi {
+                    return w.rssi >= -65 ? .good : (w.rssi >= -75 ? .fair : .poor)
+                }
+                return snap.grade == .good ? .good : (snap.grade == .fair ? .fair : .poor)
+            }()
+            let statuses = [latStatus, lossStatus, dnsStatus, sigStatus]
+            let greenCount = statuses.filter { $0 == .good }.count
+            let yellowCount = statuses.filter { $0 == .fair }.count
+            let redCount = statuses.filter { $0 == .poor }.count
+            HStack(spacing: 4) {
+                Circle().fill(Color.green).frame(width: 7, height: 7)
+                Text("\(greenCount)")
+                if yellowCount > 0 {
+                    Circle().fill(colorScheme == .dark ? Color.yellow : Color(red: 0.80, green: 0.62, blue: 0.0)).frame(width: 7, height: 7)
+                    Text("\(yellowCount)")
+                }
+                if redCount > 0 {
+                    Circle().fill(Color.red).frame(width: 7, height: 7)
+                    Text("\(redCount)")
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .monospacedDigit()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
+            .help("Stoplight sum across Latency, Packet Loss, DNS Lookup, and Signal/Link")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -1728,6 +2249,7 @@ struct MetricsGrid: View {
     let prev: HealthSnapshot?
     let isRefreshing: Bool
     let isScanning: Bool
+    var experienceLevel: ExperienceLevel = .intermediate
 
     var body: some View {
         LazyVGrid(
@@ -1739,6 +2261,20 @@ struct MetricsGrid: View {
             ],
             spacing: 12
         ) {
+            if !experienceLevel.showsNumericMetrics {
+                ForEach(QualitativeMetricsFormatter.tiles(for: snap, isScanning: isScanning), id: \.title) { qt in
+                    MetricTile(
+                        title: qt.title,
+                        value: qt.value,
+                        unit: "",
+                        subtext: qt.subtext,
+                        health: qt.health,
+                        status: qt.status,
+                        trend: .steady,
+                        isRefreshing: isRefreshing || isScanning
+                    )
+                }
+            } else {
             MetricTile(
                 title: "Latency",
                 value: isScanning ? "--" : (snap.latencyMs.map { "\(Int($0))" } ?? "—"),
@@ -1822,6 +2358,7 @@ struct MetricsGrid: View {
                     isRefreshing: isRefreshing || isScanning
                 )
             }
+            }
         }
     }
 }
@@ -1839,7 +2376,7 @@ struct MetricTile: View {
     var statusColor: Color {
         switch status {
         case .good: return .green
-        case .fair: return .orange
+        case .fair: return .yellow
         case .poor: return .red
         case .unknown: return .secondary
         }
@@ -1848,6 +2385,9 @@ struct MetricTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 4) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -2050,6 +2590,7 @@ struct AFMAssessmentCard: View {
     var isChecking: Bool = false
     var isScanning: Bool = false
     var lastCheckedAt: Date? = nil
+    var experienceLevel: ExperienceLevel = .intermediate
     var onEvaluate: () -> Void = {}
     @State private var showTrace: Bool = false
 
@@ -2685,6 +3226,147 @@ struct SolutionLibrarySection: View {
 }
 
 // MARK: - Inline 2-Call Solution Library Assistant Card
+
+struct NetworkQualityCard: View {
+    @Bindable var vm: AppViewModel
+    @State private var sequentialMode = false
+    @State private var showInfo = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "speedometer")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.blue)
+                Text("Responsiveness & Bufferbloat (networkQuality)")
+                    .font(.system(size: 13, weight: .semibold))
+                Button(action: { showInfo.toggle() }) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("What does networkQuality test?")
+                .popover(isPresented: $showInfo, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("About macOS networkQuality")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Measures real-world responsiveness under load (RPM = round trips per minute while uploading & downloading), not just raw speed.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text("• 800+ RPM (<75 ms): Rock solid for video calls.\n• 200–400 RPM: Noticeable delay during uploads.\n• <200 RPM (300+ ms): Bufferbloat — calls lag when backups/downloads run.\n• Sequential (-s): Tests upload and download separately to isolate which direction lags.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.primary)
+                        Text("Note: Pauses background DNS/ping polling while running so ~500 MB test traffic never skews DNS latency.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .frame(width: 340)
+                }
+                ElapsedAgeBadge(
+                    since: vm.lastNetworkQualityAt,
+                    isRefreshing: vm.isRunningNetworkQuality,
+                    onRefresh: { Task { await vm.runNetworkQualityTest(sequential: sequentialMode) } }
+                )
+                Spacer()
+                Toggle("Sequential (-s)", isOn: $sequentialMode)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 11))
+                    .help("Run upload and download sequentially (-s) to isolate which direction causes lag")
+                Button(action: {
+                    Task { await vm.runNetworkQualityTest(sequential: sequentialMode) }
+                }) {
+                    HStack(spacing: 5) {
+                        if vm.isRunningNetworkQuality {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        Text(vm.isRunningNetworkQuality ? "Testing..." : "Run Speed & RPM Test")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(vm.isRunningNetworkQuality || vm.isChecking || vm.isScanningNetworks)
+                .help("Runs macOS networkQuality -c on demand (~500 MB real traffic; not run in background)")
+            }
+
+            if let res = vm.networkQualityResult {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Downlink")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.1f Mbps", res.dlThroughputMbps))
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Uplink")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.1f Mbps", res.ulThroughputMbps))
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Responsiveness")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text("\(res.responsivenessRPM) RPM (\(res.rating))")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                            if let loaded = res.loadedLatencyMs {
+                                Text(String(format: "%.0f ms loaded", loaded))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                    if let idle = res.idleLatencyMs {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Idle Latency")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(String(format: "%.0f ms", idle))
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                        }
+                    }
+                    Spacer()
+                    if res.bufferbloatLikely {
+                        Text("Bufferbloat (<200 RPM)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.035))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Text("Measures loaded latency (RPM) and bufferbloat during active upload/download using macOS networkQuality. On-demand only (moves ~500 MB).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+}
 
 struct LibraryAssistantCard: View {
     @Bindable var vm: AppViewModel

@@ -80,8 +80,8 @@ public struct ResolverContext: Codable, Sendable, Equatable {
 public enum ScutilDNSParser {
     /// Shared link-latency-aware healthy DNS threshold across `ScutilDNSParser`, `FaultClassifier`, and `HealthGrader`.
     public static func healthyDNSThresholdMs(linkLatencyMs: Double?) -> Double {
-        guard let linkLatencyMs else { return 150.0 }
-        return max(150.0, linkLatencyMs * 2.25 + 25.0)
+        guard let linkLatencyMs else { return 180.0 }
+        return max(180.0, linkLatencyMs * 3.0 + 40.0)
     }
 
     public static func parse(

@@ -7,6 +7,7 @@ struct AutoNetworkCard: View {
     let isConnecting: Bool
     var scanStepStatus: String = ""
     var lastScannedAt: Date? = nil
+    var experienceLevel: ExperienceLevel = .intermediate
     let onScanAndOptimize: () -> Void
     let onConnect: (String) -> Void
 
@@ -20,18 +21,22 @@ struct AutoNetworkCard: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text("Smart Wi-Fi Ranking")
+                        Text(experienceLevel == .beginner ? "Wi-Fi Check" : "Smart Wi-Fi Ranking")
                             .font(.system(size: 13, weight: .semibold, design: .default))
                             .foregroundStyle(.primary)
-                        ElapsedAgeBadge(
-                            since: lastScannedAt,
-                            isRefreshing: isScanning,
-                            onRefresh: (isScanning || isConnecting) ? nil : onScanAndOptimize
-                        )
+                        if experienceLevel.showsStaleBadges {
+                            ElapsedAgeBadge(
+                                since: lastScannedAt,
+                                isRefreshing: isScanning,
+                                onRefresh: (isScanning || isConnecting) ? nil : onScanAndOptimize
+                            )
+                        }
                     }
-                    Text("Ranks nearby networks deterministically by saved profile, signal strength, band, and security.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    if experienceLevel >= .intermediate {
+                        Text("Ranks nearby networks deterministically by saved profile, signal strength, band, and security.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Spacer()
@@ -43,17 +48,6 @@ struct AutoNetworkCard: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Color.blue)
                     }
-                } else {
-                    Button(action: onScanAndOptimize) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "wifi.circle")
-                            Text("Scan Nearby Wi-Fi")
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
-                    .controlSize(.small)
                 }
             }
 
@@ -105,7 +99,7 @@ struct AutoNetworkCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 // Prioritized Networks Table (identified by "\(c.ssid)_\(c.band)_\(c.bssid)" so dual-band/mesh APs stay distinct)
-                if !p.candidates.isEmpty {
+                if experienceLevel.showsCandidateTable, !p.candidates.isEmpty {
                     let orderedCandidates: [NetworkScanCandidate] = {
                         var seen = Set<String>()
                         var out: [NetworkScanCandidate] = []

@@ -347,8 +347,8 @@ struct DeterministicGatingTests {
         #expect(FaultClassifier.classify(healthy).isEmpty)
 
         var degraded = healthy
-        degraded.resolver = ResolverContext(systemDNSLatencyMs: 185.0, isBenignExpectedOverlay: false)
-        degraded.dnsSystemMs = 185.0
+        degraded.resolver = ResolverContext(systemDNSLatencyMs: 260.0, isBenignExpectedOverlay: false)
+        degraded.dnsSystemMs = 260.0
         degraded.internetPing = PingStats(sent: 10, received: 9, minMs: 50, avgMs: 70, maxMs: 120, stddevMs: 15) // 10% loss
         degraded.wifi?.rssi = -79
         HealthGrader.grade(&degraded)
@@ -2052,8 +2052,8 @@ struct StructuredJSONLLoggingTests {
         #expect(snap.grade == .good)
         #expect(!FaultClassifier.classify(snap).contains(.dnsHighLatency))
 
-        snap.dnsSystemMs = 210.0
-        snap.resolver = ResolverContext(systemDNSLatencyMs: 210.0)
+        snap.dnsSystemMs = 240.0
+        snap.resolver = ResolverContext(systemDNSLatencyMs: 240.0)
         HealthGrader.grade(&snap)
         #expect(FaultClassifier.classify(snap).contains(.dnsHighLatency))
     }
@@ -2084,6 +2084,235 @@ struct StructuredJSONLLoggingTests {
         let eval = await pipeline.runPeriodicHeartbeat(overrideSnapshot: degradedSnap, enableLocalAFM: false)
         #expect(eval != nil)
         #expect(eval?.assessment.source == .rules)
+    }
+
+    @Test("14. NetworkQualityRunner.parseJSON parses networkQuality -c JSON and flags bufferbloat < 200 RPM")
+    func testNetworkQualityParseJSON() throws {
+        let json = """
+        {
+          "dl_throughput": 114800000,
+          "ul_throughput": 163900000,
+          "dl_responsiveness": 240,
+          "ul_responsiveness": 180,
+          "responsiveness": 180,
+          "base_rtt": 18.5
+        }
+        """.data(using: .utf8)!
+        let res = try #require(NetworkQualityRunner.parseJSON(json, interface: "en0", sequential: true, durationMs: 8500))
+        #expect(res.interface == "en0")
+        #expect(res.sequential == true)
+        #expect(abs(res.dlThroughputMbps - 114.8) < 0.01)
+        #expect(abs(res.ulThroughputMbps - 163.9) < 0.01)
+        #expect(res.responsivenessRPM == 180)
+        #expect(res.rating == "Low")
+        #expect(res.bufferbloatLikely == true)
+        #expect(res.idleLatencyMs == 18.5)
+    }
+}
+
+@Suite("Experience Level & Qualitative Dashboard Tests")
+struct ExperienceLevelTests {
+    @Test("1. ExperienceLevel ordering and feature-gate flags")
+    func testExperienceLevelOrderingAndFlags() {
+        #expect(ExperienceLevel.beginner < .intermediate)
+        #expect(ExperienceLevel.intermediate < .professional)
+
+        #expect(!ExperienceLevel.beginner.showsNumericMetrics)
+        #expect(!ExperienceLevel.beginner.showsShellCommands)
+        #expect(!ExperienceLevel.beginner.showsPipelineTrace)
+        #expect(!ExperienceLevel.beginner.showsCandidateTable)
+        #expect(!ExperienceLevel.beginner.showsNetworkDetailsSection)
+
+        #expect(ExperienceLevel.intermediate.showsNumericMetrics)
+        #expect(ExperienceLevel.intermediate.showsOptionPickers)
+        #expect(ExperienceLevel.intermediate.showsCandidateTable)
+        #expect(!ExperienceLevel.intermediate.showsShellCommands)
+        #expect(!ExperienceLevel.intermediate.showsPipelineTrace)
+
+        #expect(ExperienceLevel.professional.showsNumericMetrics)
+        #expect(ExperienceLevel.professional.showsShellCommands)
+        #expect(ExperienceLevel.professional.showsPipelineTrace)
+        #expect(ExperienceLevel.professional.showsNetworkDetailsSection)
+    }
+
+    @Test("2. QualitativeMetricsFormatter.tiles returns 4 plain-English tiles without technical jargon")
+    func testQualitativeMetricsTiles() {
+        var snap = HealthSnapshot()
+        snap.transport = .wifi
+        snap.ip = "192.168.1.42"
+        snap.router = "192.168.1.1"
+        snap.internetPing = PingStats(sent: 3, received: 3, minMs: 18, avgMs: 20, maxMs: 22, stddevMs: 1)
+        snap.dnsSystemMs = 15.0
+        snap.resolver = ResolverContext(systemDNSLatencyMs: 15.0)
+        snap.webReachable = true
+        HealthGrader.grade(&snap)
+
+        let tiles = QualitativeMetricsFormatter.tiles(for: snap, isScanning: false)
+        #expect(tiles.count == 4)
+        for t in tiles {
+            #expect(!t.value.contains("dBm"))
+            #expect(!t.value.contains("ICMP"))
+            #expect(!t.value.contains("PHY"))
+            #expect(!t.value.contains("ms"))
+            #expect(!t.subtext.contains("dBm"))
+            #expect(!t.subtext.contains("ICMP"))
+            #expect(!t.subtext.contains("PHY"))
+        }
+    }
+
+    @Test("3. QualitativeMetricsFormatter.friendlyHeadline covers good, captive, offline, and fair grades")
+    func testQualitativeFriendlyHeadline() {
+        var snap = HealthSnapshot()
+        snap.grade = .good
+        #expect(!QualitativeMetricsFormatter.friendlyHeadline(for: snap).isEmpty)
+        snap.grade = .captive
+        #expect(QualitativeMetricsFormatter.friendlyHeadline(for: snap).lowercased().contains("sign"))
+        snap.grade = .offline
+        #expect(QualitativeMetricsFormatter.friendlyHeadline(for: snap).lowercased().contains("connected"))
+        snap.grade = .fair
+        #expect(!QualitativeMetricsFormatter.friendlyHeadline(for: snap).isEmpty)
+    }
+}
+
+@Suite("Activity Feed History & Change Detection Tests")
+struct ActivityFeedTests {
+    @Test("1. FeedHistoryPolicy.prepend places newest at index 0 and trims at maxCount")
+    func testFeedHistoryPrependAndCap() {
+        var list = ["a", "b", "c"]
+        list = FeedHistoryPolicy.prepend("d", to: list, maxCount: 3)
+        #expect(list == ["d", "a", "b"])
+    }
+
+    @Test("2. FeedHistoryPolicy.shouldRecordConnectionChange suppresses identical healthy ticks and records transitions")
+    func testShouldRecordConnectionChange() {
+        var s1 = HealthSnapshot()
+        s1.transport = .wifi
+        s1.interface = "en0"
+        s1.grade = .good
+        s1.headline = "All good"
+        var w1 = WiFiLink()
+        w1.ssid = "Home5G"
+        s1.wifi = w1
+
+        // Identical healthy tick -> false
+        #expect(FeedHistoryPolicy.shouldRecordConnectionChange(previous: s1, current: s1).shouldRecord == false)
+
+        // Grade drop -> true
+        var s2 = s1
+        s2.grade = .fair
+        let drop = FeedHistoryPolicy.shouldRecordConnectionChange(previous: s1, current: s2)
+        #expect(drop.shouldRecord == true)
+        #expect(drop.title == "Connection Degraded")
+
+        // Grade recovery -> true
+        let rec = FeedHistoryPolicy.shouldRecordConnectionChange(previous: s2, current: s1)
+        #expect(rec.shouldRecord == true)
+        #expect(rec.title == "Connection Recovered")
+
+        // SSID change -> true
+        var s3 = s1
+        var w3 = WiFiLink()
+        w3.ssid = "OfficeWiFi"
+        s3.wifi = w3
+        let ssidChange = FeedHistoryPolicy.shouldRecordConnectionChange(previous: s1, current: s3)
+        #expect(ssidChange.shouldRecord == true)
+        #expect(ssidChange.title == "Switched Network")
+
+        // Transport switch -> true
+        var s4 = s1
+        s4.transport = .wiredEthernet
+        s4.interface = "en5"
+        let transportChange = FeedHistoryPolicy.shouldRecordConnectionChange(previous: s1, current: s4)
+        #expect(transportChange.shouldRecord == true)
+        #expect(transportChange.title == "Switched Network")
+    }
+
+    @Test("3. ExperienceLevel.brandWordmark and ExperienceLevelCycler ping-pong sequence")
+    func testExperienceLevelWordmarkAndCycler() {
+        #expect(ExperienceLevel.beginner.brandWordmark == "netpilot")
+        #expect(ExperienceLevel.intermediate.brandWordmark == "netPILOT")
+        #expect(ExperienceLevel.professional.brandWordmark == "NETPILOT")
+
+        var cycler = ExperienceLevelCycler(level: .beginner)
+        let seq = (0..<5).map { _ in cycler.advance() }
+        #expect(seq == [.intermediate, .professional, .intermediate, .beginner, .intermediate])
+        #expect(seq.map(\.brandWordmark) == ["netPILOT", "NETPILOT", "netPILOT", "netpilot", "netPILOT"])
+
+        cycler.select(.professional)
+        #expect(cycler.advance() == .intermediate)
+        #expect(cycler.advance() == .beginner)
+
+        #expect(FeedHistoryPolicy.maxEntries >= 150)
+        #expect(FeedCategory.allCases.contains(.metrics))
+    }
+}
+
+@Suite("Feed History Persistence & Redaction Tests")
+struct FeedHistoryPersistenceTests {
+    @Test("1. FeedHistoryStore round-trips records, caps at 150, enforces 0o600, and scrubs sensitive data")
+    func testFeedHistoryStoreRoundTripCapPermissionsAndRedaction() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("np-feed-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("feed_history.json")
+        let store = FeedHistoryStore(storageURL: url)
+
+        var records: [PersistedFeedRecord] = [
+            PersistedFeedRecord(kind: .metricsSample, networkLabel: "SecretHomeWiFi", title: "Good", summary: "192.168.1.42 ok, 1.1.1.1 ok"),
+            PersistedFeedRecord(kind: .afmAnswer, networkLabel: "SecretHomeWiFi", title: "AFM", summary: "ok", question: "Path /Users/alice/.netpilot", answer: "Check aa:bb:cc:dd:ee:ff"),
+            PersistedFeedRecord(kind: .speedTest, networkLabel: "SecretHomeWiFi", title: "Speed", summary: "250 RPM", dlMbps: 120, ulMbps: 40, rpm: 250, bufferbloatLikely: false),
+            PersistedFeedRecord(kind: .modeChanged, networkLabel: "SecretHomeWiFi", title: "View", summary: "netpilot -> netPILOT", fromLevelRaw: 0, toLevelRaw: 1)
+        ]
+        for i in 0..<166 {
+            records.append(PersistedFeedRecord(kind: .connectionEvent, networkLabel: "SecretHomeWiFi", title: "Event \(i)", summary: "Detail"))
+        }
+
+        await store.save(records, redact: true)
+        let loaded = await store.load()
+        #expect(loaded.count == 150)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
+
+        let raw = try String(contentsOf: url, encoding: .utf8)
+        #expect(!raw.contains("SecretHomeWiFi"))
+        #expect(!raw.contains("192.168.1.42"))
+        #expect(!raw.contains("aa:bb:cc:dd:ee:ff"))
+        #expect(!raw.contains("alice"))
+        #expect(raw.contains("1.1.1.1"))
+
+        await store.clear()
+        let afterClear = await store.load()
+        #expect(afterClear.isEmpty)
+    }
+
+    @Test("2. FeedHistoryStore handles corrupt JSON gracefully without crashing")
+    func testFeedHistoryStoreCorruptJSON() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("np-feed-corrupt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("feed_history.json")
+        try Data("{not valid json".utf8).write(to: url)
+
+        let store = FeedHistoryStore(storageURL: url)
+        let loaded = await store.load()
+        #expect(loaded.isEmpty)
+    }
+
+    @Test("3. PacketPathHop maps degraded signals to the right hop and adapts labels by ExperienceLevel")
+    func testPacketPathHopHealthAndLabels() {
+        var snap = HealthSnapshot()
+        snap.transport = .wifi
+        snap.webReachable = true
+        #expect(PacketPathHop.healthStatus(for: .localLink, snapshot: snap, signals: [.wifiWeakSignal]) == .poor)
+        #expect(PacketPathHop.healthStatus(for: .localNetwork, snapshot: snap, signals: [.gatewayUnreachable]) == .poor)
+        #expect(PacketPathHop.healthStatus(for: .internetEdge, snapshot: snap, signals: [.dnsResolutionFailed]) == .poor)
+        #expect(PacketPathHop.healthStatus(for: .internetEdge, snapshot: snap, signals: [.externalPacketLoss]) == .fair)
+        snap.webReachable = false
+        #expect(PacketPathHop.healthStatus(for: .appsAndProbes, snapshot: snap, signals: []) == .poor)
+
+        #expect(PacketPathHop.localDevice.label(for: .beginner) == "Your Mac")
+        #expect(PacketPathHop.localNetwork.label(for: .professional) == "Gateway / LAN")
     }
 }
 

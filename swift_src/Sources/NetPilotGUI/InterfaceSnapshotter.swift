@@ -44,10 +44,25 @@ public enum InterfaceSnapshotter {
         var bodySize = NSSize.zero
         let maxHeight: CGFloat = 12_000
 
+        var pinnedHeaderRep: NSBitmapImageRep?
+        var pinnedHeaderHeight: CGFloat = 0
+
         if let scrollView = findLargestScrollView(in: contentView),
            let docView = scrollView.documentView,
            docView.bounds.width > 0,
            docView.bounds.height > 0 {
+            let svInContent = scrollView.convert(scrollView.bounds, to: contentView)
+            let topOfScroll = svInContent.maxY
+            let pinnedH = max(0, contentView.bounds.height - topOfScroll)
+            if pinnedH > 1 {
+                let pinnedRect = NSRect(x: 0, y: topOfScroll, width: contentView.bounds.width, height: pinnedH)
+                if let pRep = contentView.bitmapImageRepForCachingDisplay(in: pinnedRect) {
+                    contentView.cacheDisplay(in: pinnedRect, to: pRep)
+                    pinnedHeaderRep = pRep
+                    pinnedHeaderHeight = pinnedH
+                }
+            }
+
             let savedOrigin = scrollView.contentView.bounds.origin
             let clampedHeight = min(docView.bounds.height, maxHeight)
             let captureRect = NSRect(x: 0, y: 0, width: docView.bounds.width, height: clampedHeight)
@@ -75,8 +90,8 @@ public enum InterfaceSnapshotter {
         }
 
         // 3. Composite onto opaque Retina bitmap matching window's effectiveAppearance
-        let totalWidth = max(bodySize.width, titlebarRep?.size.width ?? 0)
-        let totalHeight = titlebarHeight + bodySize.height
+        let totalWidth = max(bodySize.width, max(titlebarRep?.size.width ?? 0, pinnedHeaderRep?.size.width ?? 0))
+        let totalHeight = titlebarHeight + pinnedHeaderHeight + bodySize.height
         let pixelWidth = max(1, Int((totalWidth * scale).rounded()))
         let pixelHeight = max(1, Int((totalHeight * scale).rounded()))
 
@@ -107,8 +122,12 @@ public enum InterfaceSnapshotter {
             NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight).fill()
 
             if let titleRep = titlebarRep, titlebarHeight > 0 {
-                let titleDrawRect = NSRect(x: 0, y: bodySize.height, width: totalWidth, height: titlebarHeight)
+                let titleDrawRect = NSRect(x: 0, y: bodySize.height + pinnedHeaderHeight, width: totalWidth, height: titlebarHeight)
                 titleRep.draw(in: titleDrawRect)
+            }
+            if let pRep = pinnedHeaderRep, pinnedHeaderHeight > 0 {
+                let pinnedDrawRect = NSRect(x: 0, y: bodySize.height, width: totalWidth, height: pinnedHeaderHeight)
+                pRep.draw(in: pinnedDrawRect)
             }
             let bodyDrawRect = NSRect(x: 0, y: 0, width: bodySize.width, height: bodySize.height)
             finalBodyRep.draw(in: bodyDrawRect)
