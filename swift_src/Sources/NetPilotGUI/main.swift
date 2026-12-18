@@ -108,13 +108,15 @@ struct NetPilotGUIApp: App {
                 Divider()
 
                 Menu("Dashboard Level") {
-                    Button("Beginner") { appDelegate.vm.experienceLevel = .beginner }
+                    Button("netpilot (Simple)") { appDelegate.vm.experienceLevel = .beginner }
                         .keyboardShortcut("1", modifiers: [.command, .option])
-                    Button("Intermediate") { appDelegate.vm.experienceLevel = .intermediate }
+                    Button("NETPILOT (Pro)") { appDelegate.vm.experienceLevel = .professional }
                         .keyboardShortcut("2", modifiers: [.command, .option])
-                    Button("Professional") { appDelegate.vm.experienceLevel = .professional }
-                        .keyboardShortcut("3", modifiers: [.command, .option])
                 }
+                Button("Toggle Day / Night Mode") {
+                    appDelegate.vm.toggleDayNightMode()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .option])
 
                 Divider()
 
@@ -155,6 +157,7 @@ extension ChangeTrend {
 
 enum DashboardTab: String, CaseIterable, Identifiable {
     case feed = "Activity Feed"
+    case systemInfo = "System Info"
     case library = "Solutions Library"
     var id: String { rawValue }
 }
@@ -216,7 +219,7 @@ struct DashboardFeedItem: Identifiable {
 
     func toPersistedRecord() -> PersistedFeedRecord {
         switch kind {
-        case .metricsSample(let snap, _, let trigger):
+        case .metricsSample(let snap, let prev, let trigger):
             return PersistedFeedRecord(
                 id: id,
                 timestamp: timestamp,
@@ -229,7 +232,9 @@ struct DashboardFeedItem: Identifiable {
                 latencyMs: snap.latencyMs,
                 lossPct: snap.lossPct,
                 dnsMs: snap.dnsSystemMs,
-                rssi: snap.wifi?.rssi
+                rssi: snap.wifi?.rssi,
+                snapshot: PersistedSnapshotData(from: snap),
+                previousSnapshot: prev.map { PersistedSnapshotData(from: $0) }
             )
         case .evaluation(let eval, let trigger):
             return PersistedFeedRecord(
@@ -240,7 +245,12 @@ struct DashboardFeedItem: Identifiable {
                 title: title,
                 summary: eval.assessment.verdict,
                 gradeRaw: String(eval.snapshot.grade.rawValue),
-                trigger: trigger
+                trigger: trigger,
+                latencyMs: eval.snapshot.latencyMs,
+                lossPct: eval.snapshot.lossPct,
+                dnsMs: eval.snapshot.dnsSystemMs,
+                rssi: eval.snapshot.wifi?.rssi,
+                snapshot: PersistedSnapshotData(from: eval.snapshot)
             )
         case .wifiScan(let plan):
             return PersistedFeedRecord(
@@ -315,10 +325,20 @@ struct DashboardFeedItem: Identifiable {
     static func fromPersisted(_ rec: PersistedFeedRecord) -> DashboardFeedItem? {
         switch rec.kind {
         case .metricsSample:
-            var snap = HealthSnapshot()
-            snap.grade = HealthGrade(rawValue: Int(rec.gradeRaw ?? "") ?? 0) ?? .good
-            snap.headline = rec.summary
-            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .metricsSample(snapshot: snap, previous: nil, trigger: rec.trigger ?? "Auto"))
+            var snap = rec.snapshot?.toHealthSnapshot() ?? HealthSnapshot()
+            if rec.snapshot == nil {
+                snap.grade = HealthGrade(rawValue: Int(rec.gradeRaw ?? "") ?? 0) ?? .good
+                snap.headline = rec.summary
+                snap.dnsSystemMs = rec.dnsMs
+                snap.resolver.systemDNSLatencyMs = rec.dnsMs
+                if let rssi = rec.rssi {
+                    var w = WiFiLink()
+                    w.rssi = rssi
+                    snap.wifi = w
+                }
+            }
+            let prev = rec.previousSnapshot?.toHealthSnapshot()
+            return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .metricsSample(snapshot: snap, previous: prev, trigger: rec.trigger ?? "Auto"))
         case .speedTest:
             let rpm = rec.rpm ?? 0
             let res = NetworkQualityResult(
@@ -352,8 +372,8 @@ struct DashboardFeedItem: Identifiable {
             let grade = HealthGrade(rawValue: Int(rec.gradeRaw ?? "") ?? 0) ?? .good
             return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .connectionEvent(title: rec.title, detail: rec.summary, grade: grade))
         case .modeChanged:
-            let from = ExperienceLevel(rawValue: rec.fromLevelRaw ?? 1) ?? .intermediate
-            let to = ExperienceLevel(rawValue: rec.toLevelRaw ?? 1) ?? .intermediate
+            let from = ExperienceLevel(rawValue: rec.fromLevelRaw ?? 1) ?? .professional
+            let to = ExperienceLevel(rawValue: rec.toLevelRaw ?? 1) ?? .professional
             return DashboardFeedItem(id: rec.id, timestamp: rec.timestamp, networkLabel: rec.networkLabel, kind: .modeChanged(from: from, to: to))
         case .evaluation, .wifiScan, .fixImpact:
             let grade = HealthGrade(rawValue: Int(rec.gradeRaw ?? "") ?? 0) ?? .good
@@ -439,24 +459,9 @@ final class AppViewModel {
     var dossierStepStatus: String = ""
 
     var showMenuBarIcon: Bool = UserDefaults.standard.bool(forKey: "netpilot.showMenuBarIcon")
-    @ObservationIgnored private var levelCycler: ExperienceLevelCycler = {
-        let initial: ExperienceLevel
-        if let raw = UserDefaults.standard.object(forKey: ExperienceLevel.defaultsKey) as? Int,
-           let lvl = ExperienceLevel(rawValue: raw) {
-            initial = lvl
-        } else {
-            initial = .intermediate
-        }
-        return ExperienceLevelCycler(level: initial)
-    }()
+    @ObservationIgnored private var levelCycler = ExperienceLevelCycler(level: ExperienceLevel.loadPersisted())
 
-    var experienceLevel: ExperienceLevel = {
-        if let raw = UserDefaults.standard.object(forKey: ExperienceLevel.defaultsKey) as? Int,
-           let lvl = ExperienceLevel(rawValue: raw) {
-            return lvl
-        }
-        return .intermediate
-    }() {
+    var experienceLevel: ExperienceLevel = ExperienceLevel.loadPersisted() {
         didSet {
             guard experienceLevel != oldValue else { return }
             levelCycler.select(experienceLevel)
@@ -490,8 +495,8 @@ final class AppViewModel {
     var selectedTopologyHop: PacketPathHop? = nil
 
     private func currentNetworkLabel() -> String {
-        if snapshot.transport == .wifi, let ssid = snapshot.wifi?.ssid, !ssid.isEmpty {
-            return ssid
+        if snapshot.transport == .wifi {
+            return snapshot.displayNetworkLabel
         }
         return snapshot.serviceName.isEmpty ? snapshot.transport.rawValue : snapshot.serviceName
     }
@@ -501,7 +506,7 @@ final class AppViewModel {
         feedItems = FeedHistoryPolicy.prepend(item, to: feedItems)
         let records = feedItems.map { $0.toPersistedRecord() }
         Task {
-            await FeedHistoryStore.shared.save(records)
+            await FeedHistoryStore.shared.save(records, redact: false)
         }
     }
 
@@ -765,7 +770,66 @@ final class AppViewModel {
         sysInfoStatus = res.ok ? "Opened System Information" : (res.error ?? "Failed")
     }
 
+    var locationAuthStatus: CLAuthorizationStatus = CLLocationManager().authorizationStatus
+    @ObservationIgnored var onRequestLocationAuth: (() -> Void)? = nil
+
+    func requestLocationServices() {
+        onRequestLocationAuth?()
+    }
+
+    func openLocationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    var isDarkMode: Bool = {
+        if let saved = UserDefaults.standard.string(forKey: "netpilot.appearanceMode") {
+            return saved == "dark"
+        }
+        return NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }()
+
+    func toggleDayNightMode() {
+        isDarkMode.toggle()
+        UserDefaults.standard.set(isDarkMode ? "dark" : "light", forKey: "netpilot.appearanceMode")
+        NSApp?.appearance = NSAppearance(named: isDarkMode ? .darkAqua : .aqua)
+        NetPilotLogger.shared.logDataEvent(
+            category: .lifecycle,
+            event: "appearance_mode_changed",
+            payload: ["mode": isDarkMode ? "dark" : "light"]
+        )
+    }
+
+    enum PullDownDrawerContent: Equatable {
+        case askAFM
+        case helpTopic(ContextualHelpTopic)
+        case packetPathGuide
+    }
+    var activeDrawer: PullDownDrawerContent? = nil
+
+    func toggleAskAFMDrawer() {
+        if activeDrawer == .askAFM {
+            activeDrawer = nil
+        } else {
+            activeDrawer = .askAFM
+        }
+    }
+
+    func openHelpDrawer(_ topic: ContextualHelpTopic) {
+        activeDrawer = .helpTopic(topic)
+    }
+
+    func openPacketPathDrawer() {
+        activeDrawer = .packetPathGuide
+    }
+
+    func dismissDrawer() {
+        activeDrawer = nil
+    }
+
     func openLibraryAssistant() {
+        activeDrawer = .askAFM
         selectedTab = .feed
         showAskAFMComposer = true
         focusLibraryPromptTrigger += 1
@@ -774,6 +838,10 @@ final class AppViewModel {
     func submitLibraryQuery() async {
         let q = libraryQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isQueryingLibrary else { return }
+        libraryQuestion = ""
+        dismissDrawer()
+        selectedTab = .feed
+        selectedTopologyHop = nil
         isQueryingLibrary = true
         libraryStepStatus = "Starting Solution Library search..."
         afmState = .askingQuestion
@@ -887,7 +955,7 @@ final class AppViewModel {
 
     func networkSettingsSummary() -> String {
         let s = snapshot
-        let ssid = s.wifi?.ssid ?? s.profile?.ssid ?? "Unknown"
+        let ssid = s.displayNetworkLabel
         let dnsCF = s.dnsCloudflareMs.map { "\(Int($0.rounded())) ms" } ?? "N/A"
         let dnsGoogle = s.dnsGoogleMs.map { "\(Int($0.rounded())) ms" } ?? "N/A"
         let sigList = activeSignals.map(\.rawValue).sorted().joined(separator: ", ")
@@ -1089,7 +1157,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLoca
         NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.setActivationPolicy(.regular)
         locationManager.delegate = self
-        locationManager.requestWhenInUseAuthorization()
+        vm.locationAuthStatus = locationManager.authorizationStatus
+        vm.onRequestLocationAuth = { [weak self] in
+            self?.requestLocationAccess()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            if self.locationManager.authorizationStatus == .notDetermined {
+                self.requestLocationAccess()
+            }
+        }
 
         menu = NSMenu()
         menu.delegate = self
@@ -1107,6 +1185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLoca
         Task { @MainActor [weak self] in
             guard let self else { return }
             NetPilotLogger.shared.logSessionStart(locationAuth: locationAuthString(self.locationManager.authorizationStatus))
+            if self.locationManager.authorizationStatus == .notDetermined {
+                self.locationManager.requestWhenInUseAuthorization()
+            }
             self.vm.capturedRevertKeys = await RevertStateStore.shared.storedCompositeKeys()
             await self.vm.loadPersistedFeed()
             await self.vm.refresh(.launch)
@@ -1537,15 +1618,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CLLoca
         }
     }
 
+    private func requestLocationAccess() {
+        locationManager.requestWhenInUseAuthorization()
+        locationManager.startUpdatingLocation()
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        manager.stopUpdatingLocation()
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        manager.stopUpdatingLocation()
+    }
+
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
         Task { @MainActor in
+            self.vm.locationAuthStatus = status
             NetPilotLogger.shared.log(.notice, .lifecycle, fields: [
                 LogField("event", "location_auth_changed"), LogField("location_auth", locationAuthString(status)),
             ])
             if status == .authorizedAlways || status == .authorized {
                 self.locationManager.stopUpdatingLocation()
-                await self.vm.refresh(.telemetryOnly)
+                if self.vm.phase == .idle {
+                    await self.vm.refresh(.manual)
+                } else {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    await self.vm.refresh(.manual)
+                }
             }
         }
     }
@@ -1750,15 +1850,20 @@ struct MainWindowView: View {
                     if isWired {
                         return vm.experienceLevel == .beginner ? "Ethernet" : "\(vm.snapshot.serviceName) (\(vm.snapshot.interface))"
                     }
-                    let ssid = vm.snapshot.wifi?.ssid ?? vm.snapshot.profile?.ssid
+                    let rawName = vm.snapshot.displayNetworkLabel
+                    let locStatus = vm.locationAuthStatus
+                    let isWiFiOrVPN = vm.snapshot.transport.usesWiFi
+                    let isRedacted = isWiFiOrVPN && rawName == "Wi-Fi" && (locStatus == .notDetermined || locStatus == .denied || locStatus == .restricted)
+                    let name = isRedacted
+                        ? "redacted (allow location services for SSID names)"
+                        : rawName
                     if let wifi = vm.snapshot.wifi {
-                        let name = (ssid?.isEmpty == false) ? ssid! : "Wi-Fi"
-                        if vm.experienceLevel >= .intermediate, wifi.channel > 0, !wifi.band.isEmpty {
+                        if vm.experienceLevel == .professional, wifi.channel > 0, !wifi.band.isEmpty {
                             return "\(name) (\(wifi.band), ch \(wifi.channel))"
                         }
                         return name
                     }
-                    return ssid ?? "Not Connected"
+                    return name
                 }())
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -1791,6 +1896,18 @@ struct MainWindowView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(vm.afmState.isBusy ? .primary : .secondary)
                         .onTapGesture { vm.openLibraryAssistant() }
+
+                        InfoPopoverButton(
+                            topic: ContextualHelpCatalog.telemetryAndAFMHelp(
+                                snapshot: vm.snapshot,
+                                pollingMode: vm.pollingMode,
+                                pollingIntervalSeconds: vm.pollingIntervalSeconds,
+                                afmStateLabel: vm.afmState.label,
+                                loadSummary: vm.networkIOStatus,
+                                level: vm.experienceLevel
+                            ),
+                            accessibilityLabel: "Telemetry, polling, and on-device AFM details"
+                        )
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -1812,7 +1929,7 @@ struct MainWindowView: View {
                     experienceLevel: vm.experienceLevel
                 )
 
-                StatusGlanceCard(snap: vm.snapshot, liveLoad: vm.liveLoad, experienceLevel: vm.experienceLevel)
+                StatusGlanceCard(snap: vm.snapshot, liveLoad: vm.liveLoad, experienceLevel: vm.experienceLevel, isInitializing: vm.lastSnapshotAt == nil)
                     .task {
                         while !Task.isCancelled {
                             vm.updateLiveLoad()
@@ -1824,114 +1941,42 @@ struct MainWindowView: View {
                 PinnedPacketPathStrip(vm: vm)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
 
-            // Zone 4: Unified Action Bar + Segmented Tab Switcher + Inline Ask AFM Composer
-            VStack(alignment: .leading, spacing: 8) {
-                Divider()
-                HStack(spacing: 8) {
-                    Button(action: {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            vm.showAskAFMComposer.toggle()
-                        }
-                        if vm.showAskAFMComposer {
-                            vm.focusLibraryPromptTrigger += 1
-                        }
-                    }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles")
-                            Text(vm.experienceLevel == .beginner ? "Ask NetPilot" : "Ask AFM")
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(vm.showAskAFMComposer ? .purple : .primary)
-                    .controlSize(.small)
-                    .help("Ask Apple Foundation Model about live network telemetry (⌘K)")
+            Divider()
 
-                    Button(action: {
-                        Task { await vm.refresh(.manual) }
-                    }) {
-                        HStack(spacing: 4) {
-                            if vm.isChecking {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "checkmark.shield")
-                            }
-                            Text(vm.experienceLevel == .beginner ? "Check Connection" : "Evaluate & Recommend")
-                        }
-                        .font(.system(size: 11, weight: .semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(vm.isChecking || vm.isScanningNetworks || vm.isRunningNetworkQuality)
-
-                    Button(action: {
-                        Task { await vm.scanAndRankNetworks() }
-                    }) {
-                        HStack(spacing: 4) {
-                            if vm.isScanningNetworks {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "magnifyingglass")
-                            }
-                            Text(vm.experienceLevel == .beginner ? "Check Wi-Fi" : "Scan Wi-Fi")
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(vm.isScanningNetworks || vm.isChecking || vm.isRunningNetworkQuality)
-
-                    Button(action: {
-                        Task { await vm.runNetworkQualityTest(sequential: false) }
-                    }) {
-                        HStack(spacing: 4) {
-                            if vm.isRunningNetworkQuality {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "speedometer")
-                            }
-                            Text("Speed & RPM")
-                        }
-                        .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(vm.isRunningNetworkQuality || vm.isChecking || vm.isScanningNetworks)
-                    .help("Run macOS networkQuality responsiveness & bufferbloat test")
-
-                    Spacer()
-
-                    Picker("", selection: $vm.selectedTab) {
-                        Text(vm.feedItems.isEmpty ? "Activity Feed" : "Activity Feed (\(vm.feedItems.count))")
-                            .tag(DashboardTab.feed)
-                        Text(vm.experienceLevel == .professional ? "Solutions Library (\(OptimizationCatalog.shared.loadFixes().count))" : "Solutions Library")
-                            .tag(DashboardTab.library)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 260)
+            // Zone 5: Scrollable Lower Pane + Siri-Style Pull-Down Drawer
+            ZStack(alignment: .top) {
+                switch vm.selectedTab {
+                case .feed:
+                    ActivityFeedTabView(vm: vm)
+                case .systemInfo:
+                    SystemInfoTabView(vm: vm)
+                case .library:
+                    SolutionsLibraryTabView(vm: vm)
                 }
-                .padding(.horizontal, 20)
 
-                if vm.showAskAFMComposer {
-                    InlineAskAFMComposer(vm: vm)
-                        .padding(.horizontal, 20)
+                if let drawer = vm.activeDrawer {
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                vm.dismissDrawer()
+                            }
+                        }
+
+                    DashboardPullDownDrawer(vm: vm, content: drawer)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(10)
                 }
-                Divider()
             }
-            .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.03))
-
-            // Zone 5: Two-Tab Scrollable Lower Pane
-            if vm.selectedTab == .feed {
-                ActivityFeedTabView(vm: vm)
-            } else {
-                SolutionsLibraryTabView(vm: vm)
-            }
+            .clipped()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 740, idealWidth: 840, minHeight: 560)
+        .preferredColorScheme(vm.isDarkMode ? .dark : .light)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(WindowChromeConfigurator())
         .overlay(alignment: .bottomTrailing) {
@@ -1964,11 +2009,72 @@ struct MainWindowView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Click to cycle dashboard detail: netpilot (Beginner) → netPILOT (Intermediate) → NETPILOT (Professional)")
+                .help("Click to switch between netpilot (Simple) and NETPILOT (Pro)")
                 .accessibilityLabel("NetPilot view mode: \(vm.experienceLevel.displayName)")
+
+                ExperienceLevelInfoButton(vm: vm)
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup(placement: .primaryAction) {
+                Button(action: {
+                    Task { await vm.runNetworkQualityTest(sequential: false) }
+                }) {
+                    ZStack {
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 12, weight: .semibold))
+                            .opacity(vm.isRunningNetworkQuality ? 0 : 1)
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.75)
+                            .opacity(vm.isRunningNetworkQuality ? 1 : 0)
+                    }
+                    .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Speed & RPM Test")
+                .help("Run Speed & Responsiveness (Bufferbloat) Test")
+                .disabled(vm.isRunningNetworkQuality || vm.isChecking || vm.isScanningNetworks)
+
+                Button(action: {
+                    Task { await vm.scanAndRankNetworks() }
+                }) {
+                    ZStack {
+                        Image(systemName: "wifi")
+                            .font(.system(size: 12, weight: .semibold))
+                            .opacity(vm.isScanningNetworks ? 0 : 1)
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.75)
+                            .opacity(vm.isScanningNetworks ? 1 : 0)
+                    }
+                    .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Scan Wi-Fi")
+                .help("Scan Nearby Wi-Fi Networks & Rank Best Options (⇧⌘S)")
+                .disabled(vm.isScanningNetworks || vm.isChecking || vm.isRunningNetworkQuality)
+
+                Button(action: {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        vm.toggleAskAFMDrawer()
+                    }
+                }) {
+                    ZStack {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(vm.activeDrawer == .askAFM ? Color.accentColor : Color.primary)
+                            .opacity(vm.isQueryingLibrary ? 0 : 1)
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.75)
+                            .opacity(vm.isQueryingLibrary ? 1 : 0)
+                    }
+                    .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Ask AFM")
+                .help("Ask on-device Apple Foundation Model about your network or solutions (⌘K)")
+
                 Button(action: {
                     Task { await vm.refresh(.manual) }
                 }) {
@@ -1982,14 +2088,24 @@ struct MainWindowView: View {
                             .scaleEffect(0.75)
                             .opacity(vm.isChecking ? 1 : 0)
                     }
-                    .frame(width: 16, height: 16)
+                    .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Refresh")
-                .help("Refresh live network metrics and re-evaluate connection health (⌘R)")
+                .help("Refresh Live Metrics & Evaluate Connection Health (⌘R)")
                 .disabled(vm.isChecking || vm.isScanningNetworks || vm.isRunningNetworkQuality)
-                .buttonStyle(.borderedProminent)
-                .disabled(vm.isScanningNetworks || vm.isChecking)
+
+                Button(action: {
+                    vm.toggleDayNightMode()
+                }) {
+                    Image(systemName: vm.isDarkMode ? "sun.max.fill" : "moon.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Toggle Day and Night Mode")
+                .help(vm.isDarkMode ? "Switch to Day (Light) Mode" : "Switch to Night (Dark) Mode")
             }
         }
     }
@@ -2059,9 +2175,72 @@ struct ExperienceLevelSlider: View {
 
 struct PinnedPacketPathStrip: View {
     @Bindable var vm: AppViewModel
+    @State private var copiedContext: Bool = false
 
     var body: some View {
+        let isFeedActive = (vm.selectedTab == .feed)
         HStack(spacing: 4) {
+            Button(action: {
+                vm.selectedTab = .feed
+                vm.selectedTopologyHop = nil
+            }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "house.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("Your Connection")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(isFeedActive ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(isFeedActive ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.10), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Show Activity Feed (\(vm.feedItems.count) events)")
+
+            Text("[")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+
+            let isSysInfo = (vm.selectedTab == .systemInfo)
+            Button(action: {
+                if isSysInfo {
+                    vm.selectedTab = .feed
+                    vm.selectedTopologyHop = nil
+                } else {
+                    vm.selectedTab = .systemInfo
+                    vm.selectedTopologyHop = nil
+                    Task { await vm.loadDossier() }
+                }
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 10, weight: .medium))
+                    Text("System Info")
+                        .font(.system(size: 11, weight: isSysInfo ? .semibold : .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(isSysInfo ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(isSysInfo ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.08), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Inspect Network Dossier, System Information (.spx), and Ask AFM about System Info")
+
+            Text("|")
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(.tertiary)
+
             ForEach(Array(PacketPathHop.allCases.enumerated()), id: \.element.id) { idx, hop in
                 let status = PacketPathHop.healthStatus(for: hop, snapshot: vm.snapshot, signals: vm.activeSignals)
                 let dotColor: Color = switch status {
@@ -2070,12 +2249,18 @@ struct PinnedPacketPathStrip: View {
                 case .poor: .red
                 case .unknown: .secondary
                 }
+                let isSelectedHop = (vm.selectedTab == .library && vm.selectedTopologyHop == hop)
                 let isWarning = (status == .fair || status == .poor)
 
                 Button(action: {
-                    vm.selectedTopologyHop = hop
-                    vm.selectedTab = .library
-                    vm.librarySearchText = ""
+                    if isSelectedHop {
+                        vm.selectedTab = .feed
+                        vm.selectedTopologyHop = nil
+                    } else {
+                        vm.selectedTopologyHop = hop
+                        vm.selectedTab = .library
+                        vm.librarySearchText = ""
+                    }
                 }) {
                     HStack(spacing: 5) {
                         Circle()
@@ -2084,16 +2269,16 @@ struct PinnedPacketPathStrip: View {
                         Image(systemName: hop.iconName)
                             .font(.system(size: 10, weight: .medium))
                         Text(hop.label(for: vm.experienceLevel))
-                            .font(.system(size: 11, weight: isWarning ? .semibold : .medium))
+                            .font(.system(size: 11, weight: (isSelectedHop || isWarning) ? .semibold : .medium))
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(isWarning ? dotColor.opacity(0.12) : Color.primary.opacity(0.04))
+                    .background(isSelectedHop ? Color.accentColor.opacity(0.14) : (isWarning ? dotColor.opacity(0.12) : Color.primary.opacity(0.04)))
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(isWarning ? dotColor.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 1)
+                            .stroke(isSelectedHop ? Color.accentColor.opacity(0.75) : (isWarning ? dotColor.opacity(0.45) : Color.primary.opacity(0.08)), lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
@@ -2105,19 +2290,153 @@ struct PinnedPacketPathStrip: View {
                         .foregroundStyle(.tertiary)
                 }
             }
+
+            Text("]")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+
+            PacketPathHelpButton(vm: vm)
+
             Spacer()
+
+            HStack(spacing: 10) {
+                if vm.selectedTab == .feed {
+                    Menu {
+                        ForEach(FeedCategory.allCases) { cat in
+                            Button(action: { vm.feedFilter = cat }) {
+                                HStack {
+                                    Text(cat.displayName)
+                                    if vm.feedFilter == cat {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Clear Feed") {
+                            vm.clearFeed()
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(vm.feedFilter != .all ? Color.accentColor : Color.secondary.opacity(0.8))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Filter Activity Feed")
+                }
+
+                Button(action: {
+                    let text = buildContextCopyText()
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copiedContext = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copiedContext = false
+                    }
+                }) {
+                    Image(systemName: copiedContext ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(copiedContext ? Color.green : Color.secondary.opacity(0.85))
+                        .frame(width: 14, height: 14)
+                }
+                .buttonStyle(.borderless)
+                .help(copyHelpText)
+            }
         }
         .frame(height: 28)
+    }
+
+    private var copyHelpText: String {
+        switch vm.selectedTab {
+        case .feed:
+            return vm.feedFilter == .all ? "Copy Activity Feed" : "Copy Filtered Activity Feed (\(vm.feedFilter.displayName))"
+        case .systemInfo:
+            return "Copy System Info Dossier"
+        case .library:
+            let hop = vm.selectedTopologyHop ?? .localDevice
+            return "Copy \(hop.label(for: vm.experienceLevel)) Solutions"
+        }
+    }
+
+    private func buildContextCopyText() -> String {
+        switch vm.selectedTab {
+        case .feed:
+            let items = (vm.feedFilter == .all ? vm.feedItems : vm.feedItems.filter { $0.category == vm.feedFilter }).prefix(25)
+            let lines = items.map { "[\($0.category.displayName)] \($0.title)" }
+            return ([vm.networkSettingsSummary()] + lines).joined(separator: "\n")
+        case .systemInfo:
+            return vm.dossier?.formattedText(redact: vm.redactDossier) ?? "System Info Dossier not loaded."
+        case .library:
+            let hop = vm.selectedTopologyHop ?? .localDevice
+            let fixes = PacketPathHop.fixes(for: hop, from: OptimizationCatalog.shared.loadFixes(), searchText: vm.librarySearchText)
+            return fixes.map { f in
+                if vm.experienceLevel == .professional {
+                    return "• \(f.title) (\(f.id)) [\(f.effectivePrivilege)]\n  \(f.summary)\n  $ \(f.command)"
+                }
+                return "• \(f.title)\n  \(f.summary)"
+            }.joined(separator: "\n")
+        }
+    }
+}
+
+private struct PacketPathHelpButton: View {
+    @Bindable var vm: AppViewModel
+    @State private var showInfo: Bool = false
+
+    var body: some View {
+        Button(action: { showInfo.toggle() }) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary.opacity(0.8))
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Packet path hop details")
+        .help("Show what each packet-path hop tests")
+        .popover(isPresented: $showInfo, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("5-Hop Packet Path")
+                    .font(.system(size: 13, weight: .semibold))
+                ForEach(ContextualHelpCatalog.packetPathHelp(snapshot: vm.snapshot, signals: vm.activeSignals, level: vm.experienceLevel), id: \.hop.id) { item in
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(item.status == .good ? Color.green : (item.status == .fair ? Color.orange : Color.red))
+                            .frame(width: 7, height: 7)
+                            .padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.label)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(item.description)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Solutions →") {
+                            vm.selectedTopologyHop = item.hop
+                            vm.selectedTab = .library
+                            vm.librarySearchText = ""
+                            showInfo = false
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 10.5, weight: .medium))
+                    }
+                }
+            }
+            .padding(14)
+            .frame(width: 380, alignment: .leading)
+        }
     }
 }
 
 struct StatusGlanceCard: View {
     let snap: HealthSnapshot
     var liveLoad: NetworkLoadSample? = nil
-    var experienceLevel: ExperienceLevel = .intermediate
+    var experienceLevel: ExperienceLevel = .professional
+    var isInitializing: Bool = false
     @Environment(\.colorScheme) private var colorScheme
 
     var statusSymbol: String {
+        if isInitializing { return "hourglass" }
         switch snap.grade {
         case .good: return "checkmark.circle.fill"
         case .fair: return "exclamationmark.triangle.fill"
@@ -2128,6 +2447,7 @@ struct StatusGlanceCard: View {
     }
 
     var statusColor: Color {
+        if isInitializing { return .secondary }
         switch snap.grade {
         case .good: return .green
         case .fair: return colorScheme == .dark ? .yellow : Color(red: 0.80, green: 0.62, blue: 0.0)
@@ -2138,6 +2458,7 @@ struct StatusGlanceCard: View {
     }
 
     private var bannerFill: Color {
+        if isInitializing { return Color.secondary.opacity(0.14) }
         switch snap.grade {
         case .good: return Color.green.opacity(0.18)
         case .fair: return Color.yellow.opacity(colorScheme == .dark ? 0.22 : 0.28)
@@ -2148,6 +2469,7 @@ struct StatusGlanceCard: View {
     }
 
     private var bannerBorder: Color {
+        if isInitializing { return Color.secondary.opacity(0.30) }
         switch snap.grade {
         case .good: return Color.green.opacity(0.38)
         case .fair: return Color.yellow.opacity(0.55)
@@ -2165,11 +2487,11 @@ struct StatusGlanceCard: View {
                 .font(.system(size: 24))
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(snap.grade.label)
+                Text(isInitializing ? "Initializing" : snap.grade.label)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                Text(experienceLevel == .beginner ? QualitativeMetricsFormatter.friendlyHeadline(for: snap) : snap.headline)
+                Text(isInitializing ? "Checking live network telemetry..." : (experienceLevel == .beginner ? QualitativeMetricsFormatter.friendlyHeadline(for: snap) : snap.headline))
                     .font(.system(size: 12))
                     .foregroundStyle(.primary.opacity(0.75))
                     .lineSpacing(2)
@@ -2249,7 +2571,7 @@ struct MetricsGrid: View {
     let prev: HealthSnapshot?
     let isRefreshing: Bool
     let isScanning: Bool
-    var experienceLevel: ExperienceLevel = .intermediate
+    var experienceLevel: ExperienceLevel = .professional
 
     var body: some View {
         LazyVGrid(
@@ -2271,7 +2593,12 @@ struct MetricsGrid: View {
                         health: qt.health,
                         status: qt.status,
                         trend: .steady,
-                        isRefreshing: isRefreshing || isScanning
+                        isRefreshing: isRefreshing || isScanning,
+                        helpTopic: ContextualHelpCatalog.metricHelp(
+                            for: .latency,
+                            snapshot: snap,
+                            level: experienceLevel
+                        )
                     )
                 }
             } else {
@@ -2363,6 +2690,330 @@ struct MetricsGrid: View {
     }
 }
 
+struct SystemInfoTabView: View {
+    @Bindable var vm: AppViewModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "gearshape.fill")
+                        .foregroundStyle(.blue)
+                    Text("Network Dossier & System Information")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Toggle("Redact MAC/IP", isOn: $vm.redactDossier)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11))
+                    Button("Open .spx") {
+                        Task { await vm.openSystemInfoNetwork() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Button("Refresh") {
+                        Task { await vm.loadDossier(force: true) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                if vm.isLoadingDossier {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Collecting macOS System Information...")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let d = vm.dossier {
+                    Text(d.formattedText(redact: vm.redactDossier))
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color(nsColor: .controlBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else {
+                    Text("Click Refresh to load the full macOS Network Dossier.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(20)
+        }
+    }
+}
+
+struct DashboardPullDownDrawer: View {
+    @Bindable var vm: AppViewModel
+    let content: AppViewModel.PullDownDrawerContent
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var isPromptFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: headerIcon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.blue)
+                Text(headerTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button(action: {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        vm.dismissDrawer()
+                    }
+                }) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut(.escape, modifiers: [])
+            }
+
+            if case .askAFM = content {
+                EmptyView()
+            } else {
+                ScrollView {
+                    switch content {
+                    case .helpTopic(let topic):
+                        ContextualHelpPopoverView(topic: topic)
+                            .padding(-14)
+                    case .packetPathGuide:
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(ContextualHelpCatalog.packetPathHelp(snapshot: vm.snapshot, signals: vm.activeSignals, level: vm.experienceLevel), id: \.hop.id) { item in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Circle()
+                                        .fill(item.status == .good ? Color.green : (item.status == .fair ? Color.orange : Color.red))
+                                        .frame(width: 7, height: 7)
+                                        .padding(.top, 4)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.label)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text(item.description)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Solutions →") {
+                                        vm.selectedTopologyHop = item.hop
+                                        vm.selectedTab = .library
+                                        vm.librarySearchText = ""
+                                        vm.dismissDrawer()
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                }
+                            }
+                        }
+                    case .askAFM:
+                        EmptyView()
+                    }
+                }
+                .frame(maxHeight: 280)
+
+                Divider()
+            }
+
+            HStack(spacing: 8) {
+                Button(action: { vm.includeDossierInLibraryQuery.toggle() }) {
+                    Image(systemName: vm.includeDossierInLibraryQuery ? "plus.circle.fill" : "plus.circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(vm.includeDossierInLibraryQuery ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Include System Information Dossier")
+
+                TextField("Ask AFM about your network...", text: $vm.libraryQuestion)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .focused($isPromptFocused)
+                    .onSubmit {
+                        Task { await vm.submitLibraryQuery() }
+                    }
+
+                Button(action: {
+                    Task { await vm.submitLibraryQuery() }
+                }) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(vm.libraryQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.4) : Color.accentColor)
+                }
+                .buttonStyle(.borderless)
+                .disabled(vm.libraryQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isQueryingLibrary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
+        }
+        .padding(14)
+        .frame(maxWidth: 520)
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(colorScheme == .dark ? 0.35 : 0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        .onAppear {
+            if case .askAFM = content {
+                isPromptFocused = true
+            }
+        }
+    }
+
+    private var headerIcon: String {
+        switch content {
+        case .askAFM: return "sparkles"
+        case .helpTopic: return "info.circle.fill"
+        case .packetPathGuide: return "point.3.connected.trianglepath.dotted"
+        }
+    }
+
+    private var headerTitle: String {
+        switch content {
+        case .askAFM: return "Ask On-Device AFM"
+        case .helpTopic(let topic): return topic.title
+        case .packetPathGuide: return "5-Hop Packet Path"
+        }
+    }
+}
+
+struct InfoPopoverButton: View {
+    let topic: ContextualHelpTopic
+    var accessibilityLabel: String = "Show details"
+    @State private var showInfo: Bool = false
+
+    var body: some View {
+        Button(action: { showInfo.toggle() }) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary.opacity(0.8))
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(accessibilityLabel)
+        .help("Show details")
+        .popover(isPresented: $showInfo, arrowEdge: .bottom) {
+            ContextualHelpPopoverView(topic: topic)
+        }
+    }
+}
+
+struct ContextualHelpPopoverView: View {
+    let topic: ContextualHelpTopic
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.blue)
+                Text(topic.title)
+                    .font(.system(size: 13, weight: .semibold))
+            }
+
+            Text(topic.summary)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let note = topic.liveValueNote, !note.isEmpty {
+                Text(note)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+
+            if !topic.thresholds.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(topic.thresholds.enumerated()), id: \.offset) { _, band in
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(band.status == .good ? Color.green : (band.status == .fair ? Color.orange : Color.red))
+                                .frame(width: 7, height: 7)
+                            Text(band.label)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(band.range)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if !topic.bullets.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(topic.bullets.enumerated()), id: \.offset) { _, bullet in
+                        HStack(alignment: .top, spacing: 5) {
+                            Text("•")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.secondary)
+                            Text(bullet)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 340, alignment: .leading)
+    }
+}
+
+struct ExperienceLevelInfoButton: View {
+    @Bindable var vm: AppViewModel
+    @State private var showInfo: Bool = false
+
+    var body: some View {
+        Button(action: { showInfo.toggle() }) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary.opacity(0.8))
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("View mode details")
+        .help("Inspect or switch NetPilot view mode")
+        .popover(isPresented: $showInfo, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                ContextualHelpPopoverView(topic: ContextualHelpCatalog.experienceLevelHelp(current: vm.experienceLevel))
+                    .padding(-14)
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(ExperienceLevel.allCases, id: \.rawValue) { lvl in
+                        Button(action: {
+                            vm.experienceLevel = lvl
+                            showInfo = false
+                        }) {
+                            HStack {
+                                Text("\(lvl.brandWordmark) · \(lvl.displayName)")
+                                    .font(.system(size: 11.5, weight: lvl == vm.experienceLevel ? .semibold : .regular))
+                                Spacer()
+                                if lvl == vm.experienceLevel {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.blue)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(width: 340, alignment: .leading)
+        }
+    }
+}
+
 struct MetricTile: View {
     let title: String
     let value: String
@@ -2372,6 +3023,8 @@ struct MetricTile: View {
     let status: MetricStatus
     let trend: ChangeTrend
     let isRefreshing: Bool
+    var helpTopic: ContextualHelpTopic? = nil
+    var tickerMark: MetricTickerMark? = nil
 
     var statusColor: Color {
         switch status {
@@ -2391,10 +3044,26 @@ struct MetricTile: View {
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
+                if let helpTopic {
+                    InfoPopoverButton(topic: helpTopic, accessibilityLabel: "\(title) details")
+                }
                 Spacer()
-                Image(systemName: trend.sfSymbol)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(trend.color)
+                if let ticker = tickerMark {
+                    HStack(spacing: 2) {
+                        Text(ticker.symbol)
+                            .font(.system(size: 10, weight: .bold))
+                        if let delta = ticker.deltaLabel, !delta.isEmpty {
+                            Text(delta)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(ticker.direction == .up ? Color.green : (ticker.direction == .down ? Color.red : Color.secondary.opacity(0.45)))
+                } else {
+                    Image(systemName: trend.sfSymbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(trend.color)
+                }
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -2590,7 +3259,7 @@ struct AFMAssessmentCard: View {
     var isChecking: Bool = false
     var isScanning: Bool = false
     var lastCheckedAt: Date? = nil
-    var experienceLevel: ExperienceLevel = .intermediate
+    var experienceLevel: ExperienceLevel = .professional
     var onEvaluate: () -> Void = {}
     @State private var showTrace: Bool = false
 
@@ -3050,6 +3719,14 @@ private struct LibraryFixRow: View {
                     Text(fix.title)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.primary)
+                    InfoPopoverButton(
+                        topic: ContextualHelpCatalog.fixHelp(
+                            for: fix,
+                            hasCapturedRevert: hasRevert,
+                            level: .professional
+                        ),
+                        accessibilityLabel: "\(fix.title) details"
+                    )
                     let tier = fix.effectivePrivilege
                     let tierLabel = fix.privilegeTier.badgeLabel
                     let tierColor: Color = tier == "root" ? .orange : (tier == "admin_conditional" ? .yellow : .green)

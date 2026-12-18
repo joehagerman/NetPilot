@@ -120,9 +120,16 @@ public struct NetworkDossierReport: Codable, Sendable {
         "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112"
     ]
 
+    private static let nonSensitiveNetworkLabels: Set<String> = [
+        "wi-fi", "wifi", "ethernet", "lan", "unknown", "--", "not connected", "offline", "wired", "active"
+    ]
+
     public static func redactSSID(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "--", trimmed != "Unknown", !trimmed.hasPrefix("<") else {
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("<"),
+              !trimmed.hasPrefix("["),
+              !nonSensitiveNetworkLabels.contains(trimmed.lowercased()) else {
             return value
         }
         return "[REDACTED-SSID]"
@@ -175,7 +182,11 @@ public struct NetworkDossierReport: Codable, Sendable {
 
     public static func redactText(_ text: String, ssidToScrub: String? = nil) -> String {
         var out = text
-        if let ssid = ssidToScrub, !ssid.isEmpty {
+        if let ssid = ssidToScrub?.trimmingCharacters(in: .whitespacesAndNewlines),
+           ssid.count >= 2,
+           !ssid.hasPrefix("<"),
+           !ssid.hasPrefix("["),
+           !Self.nonSensitiveNetworkLabels.contains(ssid.lowercased()) {
             out = out.replacingOccurrences(of: ssid, with: "[REDACTED-SSID]")
         }
         // Redact neighboring SSIDs inside spairport_airport_other_local_wireless_networks blocks

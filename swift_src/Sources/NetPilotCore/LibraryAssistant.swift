@@ -1032,4 +1032,24 @@ private func logAFMDataEvent(
         durationMs: durationMs,
         payload: payload
     )
+
+    let inputGuard = AFMInputGuard.inspect(question)
+    let promptSHA = AFMPromptRegistry.promptSHA256(system: prompt.system, userTemplate: prompt.user)
+    let estInTokens = max(1, (prompt.system.count + prompt.user.count) / 4)
+    let estOutTokens = max(0, outChars / 4)
+    AFMTelemetryEmitter.emit(AFMTelemetrySpan(
+        traceID: UUID().uuidString,
+        stage: stage,
+        promptKey: stage,
+        promptSHA256: promptSHA,
+        inTokens: estInTokens,
+        outTokens: estOutTokens,
+        maxTokens: prompt.maxTokens,
+        tokensEstimated: true,
+        durationMs: durationMs,
+        errorKind: status == "ok" ? nil : status,
+        fallbackUsed: status != "ok",
+        inputGuardFlagged: inputGuard.flagged,
+        inputGuardReasons: inputGuard.reasons
+    ))
 }

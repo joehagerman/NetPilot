@@ -53,6 +53,15 @@ public struct FeedRecordMetadata: Sendable, Equatable, Identifiable {
 
 public struct FeedHistoryPolicy {
     public static let maxEntries = 150
+    public static let correctionActionExpirationSeconds: TimeInterval = 600
+
+    public static func isCorrectionActionExpired(
+        recordedAt: Date,
+        now: Date = Date(),
+        thresholdSeconds: TimeInterval = correctionActionExpirationSeconds
+    ) -> Bool {
+        now.timeIntervalSince(recordedAt) >= thresholdSeconds
+    }
 
     public static func prepend<T>(_ item: T, to list: [T], maxCount: Int = maxEntries) -> [T] {
         guard maxCount > 0 else { return [] }

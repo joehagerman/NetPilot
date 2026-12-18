@@ -68,8 +68,10 @@ cat << "PLIST" > "$CONTENTS/Info.plist"
     <string>26.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocationUsageDescription</key>
+    <string>NetPilot uses Location Services to display your active Wi-Fi network name (SSID) and scan nearby Wi-Fi networks on macOS.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>NetPilot uses location access to read the active Wi-Fi SSID and nearby network details on macOS.</string>
+    <string>NetPilot uses Location Services to display your active Wi-Fi network name (SSID) and scan nearby Wi-Fi networks on macOS.</string>
     <key>LSUIElement</key>
     <false/>
 </dict>

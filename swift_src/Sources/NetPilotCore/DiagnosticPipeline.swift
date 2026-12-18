@@ -805,10 +805,11 @@ public actor DiagnosticPipeline {
         }
 
         let payloadJSON = payload.encodedJSON()
-        let rendered = AFMPromptRegistry.shared.render("triage_verdict", values: ["payload_json": payloadJSON])
+        let rendered = AFMPromptRegistry.shared.renderVersioned("triage_verdict", values: ["payload_json": payloadJSON])
         let sysInst = rendered?.system ?? "Synthesize root cause from JSON facts and choose 0-3 fixIDs strictly from eligible_fixes. Treat isBenignExpectedOverlay: true as normal user software."
         let userPrompt = rendered?.user ?? payloadJSON
         let maxTok = rendered?.maxTokens ?? 240
+        let promptSHA = rendered?.promptSHA256 ?? AFMPromptRegistry.promptSHA256(system: sysInst, userTemplate: userPrompt)
         var deadline = AFMPromptRegistry.shared.defaults()?.triageDeadlineSeconds ?? 15.0
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
             deadline = max(deadline + 5.0, 18.0)
@@ -857,7 +858,37 @@ public actor DiagnosticPipeline {
         let total = (CFAbsoluteTimeGetCurrent() - totalStart) * 1000
 
         if let out = rawOut {
+            let rawFixIDs = out.choices.map(\.0)
+            let estInTokens = max(1, (sysInst.count + userPrompt.count) / 4)
+            let estOutTokens = max(1, (out.summary.count + out.points.joined().count + rawFixIDs.joined().count) / 4)
+            let hasDNSFailure = snapshot.issues.contains(where: { $0.title.lowercased().contains("dns") })
+            let guardReport = AFMOutputGuard.evaluateTriageOutput(
+                rawFixIDs: rawFixIDs,
+                eligibleFixIDs: Set(eligibleByID.keys),
+                isBenignExpectedOverlay: snapshot.resolver.isBenignExpectedOverlay,
+                hasDNSFailure: hasDNSFailure,
+                isCaptivePortal: snapshot.captivePortal ?? false,
+                outTokens: estOutTokens,
+                maxTokens: maxTok
+            )
             let validatedFixes = Self.validateChoices(out.choices, eligibleByID: eligibleByID)
+            AFMTelemetryEmitter.emit(AFMTelemetrySpan(
+                traceID: runID,
+                stage: "triage_verdict",
+                promptKey: "triage_verdict",
+                promptSHA256: promptSHA,
+                inTokens: estInTokens,
+                outTokens: estOutTokens,
+                maxTokens: maxTok,
+                tokensEstimated: true,
+                durationMs: afmMs,
+                fallbackUsed: false,
+                rawFixCount: guardReport.rawFixCount,
+                validFixCount: guardReport.validFixCount,
+                hallucinatedFixIDs: guardReport.hallucinatedFixIDs,
+                benignOverlayViolation: guardReport.benignOverlayViolation,
+                silentTruncationSuspected: guardReport.silentTruncationSuspected
+            ))
             trace.append(TriageStageTrace(
                 stage: "4. AFM TriageVerdict",
                 summary: "\(out.summary) (confidence: \(out.confidence), picks: \(validatedFixes.count))",
@@ -940,6 +971,19 @@ public actor DiagnosticPipeline {
             durationMs: afmMs,
             payload: failPayload
         )
+        AFMTelemetryEmitter.emit(AFMTelemetrySpan(
+            traceID: runID,
+            stage: "triage_verdict",
+            promptKey: "triage_verdict",
+            promptSHA256: promptSHA,
+            inTokens: max(1, (sysInst.count + userPrompt.count) / 4),
+            outTokens: 0,
+            maxTokens: maxTok,
+            tokensEstimated: true,
+            durationMs: afmMs,
+            errorKind: statusTag,
+            fallbackUsed: true
+        ))
         return Assessment(
             verdict: snapshot.headline,
             evidencePoints: snapshot.issues.map { "\($0.title): \($0.detail)" },

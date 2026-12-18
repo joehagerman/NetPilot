@@ -2114,8 +2114,8 @@ struct StructuredJSONLLoggingTests {
 struct ExperienceLevelTests {
     @Test("1. ExperienceLevel ordering and feature-gate flags")
     func testExperienceLevelOrderingAndFlags() {
-        #expect(ExperienceLevel.beginner < .intermediate)
-        #expect(ExperienceLevel.intermediate < .professional)
+        #expect(ExperienceLevel.allCases.count == 2)
+        #expect(ExperienceLevel.beginner < .professional)
 
         #expect(!ExperienceLevel.beginner.showsNumericMetrics)
         #expect(!ExperienceLevel.beginner.showsShellCommands)
@@ -2123,11 +2123,11 @@ struct ExperienceLevelTests {
         #expect(!ExperienceLevel.beginner.showsCandidateTable)
         #expect(!ExperienceLevel.beginner.showsNetworkDetailsSection)
 
-        #expect(ExperienceLevel.intermediate.showsNumericMetrics)
-        #expect(ExperienceLevel.intermediate.showsOptionPickers)
-        #expect(ExperienceLevel.intermediate.showsCandidateTable)
-        #expect(!ExperienceLevel.intermediate.showsShellCommands)
-        #expect(!ExperienceLevel.intermediate.showsPipelineTrace)
+        #expect(ExperienceLevel.professional.showsNumericMetrics)
+        #expect(ExperienceLevel.professional.showsOptionPickers)
+        #expect(ExperienceLevel.professional.showsCandidateTable)
+        #expect(ExperienceLevel.professional.showsShellCommands)
+        #expect(ExperienceLevel.professional.showsPipelineTrace)
 
         #expect(ExperienceLevel.professional.showsNumericMetrics)
         #expect(ExperienceLevel.professional.showsShellCommands)
@@ -2230,17 +2230,18 @@ struct ActivityFeedTests {
     @Test("3. ExperienceLevel.brandWordmark and ExperienceLevelCycler ping-pong sequence")
     func testExperienceLevelWordmarkAndCycler() {
         #expect(ExperienceLevel.beginner.brandWordmark == "netpilot")
-        #expect(ExperienceLevel.intermediate.brandWordmark == "netPILOT")
+        #expect(ExperienceLevel.beginner.brandWordmark == "netpilot")
+        #expect(ExperienceLevel.professional.brandWordmark == "NETPILOT")
         #expect(ExperienceLevel.professional.brandWordmark == "NETPILOT")
 
         var cycler = ExperienceLevelCycler(level: .beginner)
         let seq = (0..<5).map { _ in cycler.advance() }
-        #expect(seq == [.intermediate, .professional, .intermediate, .beginner, .intermediate])
-        #expect(seq.map(\.brandWordmark) == ["netPILOT", "NETPILOT", "netPILOT", "netpilot", "netPILOT"])
+        #expect(seq == [.professional, .beginner, .professional, .beginner, .professional])
+        #expect(seq.map(\.brandWordmark) == ["NETPILOT", "netpilot", "NETPILOT", "netpilot", "NETPILOT"])
 
         cycler.select(.professional)
-        #expect(cycler.advance() == .intermediate)
         #expect(cycler.advance() == .beginner)
+        #expect(cycler.advance() == .professional)
 
         #expect(FeedHistoryPolicy.maxEntries >= 150)
         #expect(FeedCategory.allCases.contains(.metrics))

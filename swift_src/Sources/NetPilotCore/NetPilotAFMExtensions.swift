@@ -73,7 +73,7 @@ public enum NetPilotAFMExtensions {
     public static func analyzeIncidentHistory(
         events: [String],
         windowLabel: String = "4h",
-        level: ExperienceLevel = .intermediate
+        level: ExperienceLevel = .professional
     ) async -> IncidentPatternReport {
         let digest = IncidentHistoryAggregator.aggregate(events: events, windowLabel: windowLabel)
         #if canImport(FoundationModels)
@@ -161,7 +161,7 @@ public enum NetPilotAFMExtensions {
     public static func explainBeforeRunCommand(
         fix: CatalogFix,
         optionID: String?,
-        level: ExperienceLevel = .intermediate
+        level: ExperienceLevel = .professional
     ) -> PreFlightPreview {
         PreFlightPreview(
             whatItDoes: level == .beginner ? fix.summary : "\(fix.title): \(fix.summary)",
@@ -170,7 +170,7 @@ public enum NetPilotAFMExtensions {
         )
     }
 
-    public static func explainRoamDecision(plan: AutoNetworkPlan, level: ExperienceLevel = .intermediate) -> String {
+    public static func explainRoamDecision(plan: AutoNetworkPlan, level: ExperienceLevel = .professional) -> String {
         if level == .beginner {
             return plan.action == "connect"
                 ? "Found a stronger Wi-Fi network (\(plan.targetSSID ?? "nearby")) that should give you a steadier connection."
@@ -184,7 +184,7 @@ public enum NetPilotAFMExtensions {
     public static func diagnoseNetworkScreenshot(
         image: CGImage,
         snapshot: HealthSnapshot,
-        level: ExperienceLevel = .intermediate
+        level: ExperienceLevel = .professional
     ) async -> String {
         let telemetry = "Transport=\(snapshot.transport.rawValue), Grade=\(snapshot.grade.label), Latency=\(snapshot.latencyMs.map { Int($0.rounded()) } ?? -1)ms"
         if SystemLanguageModel.default.isAvailable {

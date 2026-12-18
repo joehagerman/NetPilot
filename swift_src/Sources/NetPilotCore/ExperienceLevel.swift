@@ -2,10 +2,15 @@ import Foundation
 
 public enum ExperienceLevel: Int, Codable, Sendable, CaseIterable, Comparable {
     case beginner = 0
-    case intermediate = 1
-    case professional = 2
+    case professional = 1
 
     public static let defaultsKey = "netpilot.experienceLevel"
+
+    public static func loadPersisted(defaults: UserDefaults = .standard) -> ExperienceLevel {
+        guard defaults.object(forKey: defaultsKey) != nil else { return .professional }
+        let raw = defaults.integer(forKey: defaultsKey)
+        return raw == 0 ? .beginner : .professional
+    }
 
     public static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -13,38 +18,35 @@ public enum ExperienceLevel: Int, Codable, Sendable, CaseIterable, Comparable {
 
     public var displayName: String {
         switch self {
-        case .beginner: return "Beginner"
-        case .intermediate: return "Intermediate"
-        case .professional: return "Professional"
+        case .beginner: return "Simple"
+        case .professional: return "Pro"
         }
     }
 
     public var brandWordmark: String {
         switch self {
         case .beginner: return "netpilot"
-        case .intermediate: return "netPILOT"
         case .professional: return "NETPILOT"
         }
     }
 
     public var shortSubtitle: String {
         switch self {
-        case .beginner: return "Simple status & plain-English Q&A"
-        case .intermediate: return "Live metrics & guided fixes"
+        case .beginner: return "Plain-English health & Q&A"
         case .professional: return "Full telemetry, commands & 91-fix library"
         }
     }
 
-    public var showsNumericMetrics: Bool { self >= .intermediate }
+    public var showsNumericMetrics: Bool { self == .professional }
     public var showsTechnicalSubtexts: Bool { self == .professional }
     public var showsNetworkDetailsSection: Bool { self == .professional }
     public var showsPipelineTrace: Bool { self == .professional }
     public var showsShellCommands: Bool { self == .professional }
-    public var showsOptionPickers: Bool { self >= .intermediate }
-    public var showsCandidateTable: Bool { self >= .intermediate }
-    public var showsDossierButton: Bool { self >= .intermediate }
+    public var showsOptionPickers: Bool { self == .professional }
+    public var showsCandidateTable: Bool { self == .professional }
+    public var showsDossierButton: Bool { self == .professional }
     public var showsTelemetryStatusPill: Bool { self == .professional }
-    public var showsStaleBadges: Bool { self >= .intermediate }
+    public var showsStaleBadges: Bool { self == .professional }
 }
 
 public enum ExperienceCycleDirection: Int, Codable, Sendable, Equatable {
@@ -56,7 +58,7 @@ public struct ExperienceLevelCycler: Sendable, Equatable {
     public private(set) var level: ExperienceLevel
     public private(set) var direction: ExperienceCycleDirection
 
-    public init(level: ExperienceLevel = .intermediate, direction: ExperienceCycleDirection? = nil) {
+    public init(level: ExperienceLevel = .professional, direction: ExperienceCycleDirection? = nil) {
         self.level = level
         if let direction {
             self.direction = direction
@@ -65,35 +67,18 @@ public struct ExperienceLevelCycler: Sendable, Equatable {
         }
     }
 
-    /// Advances along the bounce cycle:
-    /// beginner -> intermediate -> professional -> intermediate -> beginner -> ...
+    /// Toggles cleanly between Simple (`netpilot`) and Pro (`NETPILOT`).
     @discardableResult
     public mutating func advance() -> ExperienceLevel {
-        switch (level, direction) {
-        case (.beginner, _):
-            level = .intermediate
-            direction = .ascending
-        case (.intermediate, .ascending):
-            level = .professional
-            direction = .descending
-        case (.professional, _):
-            level = .intermediate
-            direction = .descending
-        case (.intermediate, .descending):
-            level = .beginner
-            direction = .ascending
-        }
+        level = (level == .beginner) ? .professional : .beginner
+        direction = (level == .beginner) ? .ascending : .descending
         return level
     }
 
-    /// Synchronizes explicit menu selections without breaking the next bounce step.
+    /// Synchronizes explicit menu selections.
     public mutating func select(_ newLevel: ExperienceLevel) {
         level = newLevel
-        if newLevel == .beginner {
-            direction = .ascending
-        } else if newLevel == .professional {
-            direction = .descending
-        }
+        direction = (newLevel == .beginner) ? .ascending : .descending
     }
 }
 
@@ -119,9 +104,9 @@ public enum PacketPathHop: String, Codable, Sendable, CaseIterable, Identifiable
     public func label(for level: ExperienceLevel) -> String {
         switch self {
         case .localDevice: return level == .beginner ? "Your Mac" : "Local Mac"
-        case .localLink: return level == .beginner ? "Wi-Fi / Wire" : (level == .intermediate ? "Link" : "L2 Link")
-        case .localNetwork: return level == .beginner ? "Router" : (level == .intermediate ? "Router & LAN" : "Gateway / LAN")
-        case .internetEdge: return level == .beginner ? "Internet" : (level == .intermediate ? "Internet" : "WAN / DNS")
+        case .localLink: return level == .beginner ? "Wi-Fi / Wire" : "L2 Link"
+        case .localNetwork: return level == .beginner ? "Router" : "Gateway / LAN"
+        case .internetEdge: return level == .beginner ? "Internet" : "WAN / DNS"
         case .appsAndProbes: return level == .beginner ? "Apps" : "Apps & Probes"
         }
     }
@@ -275,6 +260,48 @@ public enum QualitativeMetricsFormatter {
             return snap.grade == .fair
                 ? "Your connection is working, though it's a bit slower than usual."
                 : "Your connection is having trouble right now—try one of the suggested fixes below."
+        }
+    }
+}
+
+public extension PacketPathHop {
+    static func hop(for fix: CatalogFix) -> PacketPathHop {
+        switch fix.id {
+        case "eth_soft_bounce", "bw_check_interface_errors":
+            return .localLink
+        default:
+            break
+        }
+        let cat = (fix.category ?? "").lowercased()
+        let id = fix.id.lowercased()
+        if cat.contains("band") || cat.contains("probe") || cat.contains("diag") || id.contains("speed") || id.contains("quality") || id.contains("probe") {
+            return .appsAndProbes
+        }
+        if cat.contains("wifi") || cat.contains("wi-fi") || cat.contains("eth") || cat.contains("link") || id.hasPrefix("wifi_") || id.hasPrefix("eth_") {
+            return .localLink
+        }
+        if cat.contains("dhcp") || cat.contains("router") || cat.contains("gateway") || cat.contains("lan") || cat.contains("captive") || id.hasPrefix("dhcp_") || id.hasPrefix("captive_") {
+            return .localNetwork
+        }
+        if cat.contains("dns") || cat.contains("wan") || cat.contains("mtu") || cat.contains("ipv6") || cat.contains("routing") || id.hasPrefix("dns_") || id.hasPrefix("mtu_") {
+            return .internetEdge
+        }
+        return .localDevice
+    }
+
+    static func fixes(
+        for hop: PacketPathHop,
+        from catalog: [CatalogFix],
+        searchText: String = ""
+    ) -> [CatalogFix] {
+        let hopFiltered = catalog.filter { Self.hop(for: $0) == hop }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return hopFiltered }
+        return hopFiltered.filter {
+            $0.title.lowercased().contains(q)
+                || $0.summary.lowercased().contains(q)
+                || ($0.category?.lowercased().contains(q) ?? false)
+                || $0.id.lowercased().contains(q)
         }
     }
 }

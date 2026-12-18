@@ -160,6 +160,13 @@ public enum HeartbeatCollector {
             )
         }
 
+        if s.routerMAC == nil, let router = s.router, !router.isEmpty, router != "--" {
+            let arpOut = await Shell.run("/usr/sbin/arp", ["-n", router], timeout: 1.0).output
+            if let macRange = arpOut.range(of: #"([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}"#, options: .regularExpression) {
+                s.routerMAC = String(arpOut[macRange]).lowercased()
+            }
+        }
+
         // Known Wi-Fi profile lookup (in-process plist/CoreWLAN read, zero subprocesses)
         s.profile = NetworkProfiles.lookup(ssid: s.wifi?.ssid, bssid: s.wifi?.bssid, routerIP: s.router, routerMAC: s.routerMAC)
         if s.wifi?.ssid == nil, let p = s.profile, s.wifi?.associated == true {

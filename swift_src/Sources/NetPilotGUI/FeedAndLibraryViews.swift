@@ -26,7 +26,7 @@ struct InlineAskAFMComposer: View {
                     Task { await vm.submitLibraryQuery() }
                 }
 
-                if vm.experienceLevel >= .intermediate {
+                if vm.experienceLevel == .professional {
                     Toggle("Include Full Dossier", isOn: $vm.includeDossierInLibraryQuery)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
@@ -95,29 +95,6 @@ struct ActivityFeedTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if vm.experienceLevel >= .intermediate && !vm.feedItems.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(FeedCategory.allCases) { cat in
-                        Button(cat.displayName) {
-                            vm.feedFilter = cat
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .tint(vm.feedFilter == cat ? .blue : .secondary)
-                    }
-                    Spacer()
-                    Button("Clear") {
-                        vm.clearFeed()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                Divider()
-            }
-
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if vm.isChecking || vm.isScanningNetworks || vm.isQueryingLibrary || vm.isRunningNetworkQuality {
@@ -207,11 +184,27 @@ struct FeedCardView: View {
 
             switch item.kind {
             case .evaluation(let eval, _):
-                let isStale = Date().timeIntervalSince(item.timestamp) >= 120
                 Text(eval.assessment.verdict)
                     .font(.system(size: 12))
                     .foregroundStyle(.primary)
                 if !eval.assessment.fixes.isEmpty {
+                    let isExpired = FeedHistoryPolicy.isCorrectionActionExpired(recordedAt: item.timestamp)
+                    if isExpired {
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock.badge.exclamationmark")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Text("Correction methods expired (10m+) — re-run check to apply")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Re-run") {
+                                Task { await vm.refresh(.manual) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
                     OptimizationsSection(
                         fixes: eval.assessment.fixes,
                         snapshot: eval.snapshot,
@@ -220,14 +213,14 @@ struct FeedCardView: View {
                     ) { fix, optID, revert in
                         Task { await vm.applyFix(fix, optionID: optID, revert: revert) }
                     }
-                    .disabled(isStale)
-                    .opacity(isStale ? 0.55 : 1.0)
-                    .saturation(isStale ? 0.0 : 1.0)
-                    .help(isStale ? "Refresh for New Recommendations" : "")
+                    .disabled(isExpired)
+                    .opacity(isExpired ? 0.45 : 1.0)
+                    .saturation(isExpired ? 0.15 : 1.0)
+                    .help(isExpired ? "Expired in feed — re-run or open the hop in Your Connection to act" : "")
                 }
 
             case .wifiScan(let plan):
-                let isStale = Date().timeIntervalSince(item.timestamp) >= 120
+                let isExpired = FeedHistoryPolicy.isCorrectionActionExpired(recordedAt: item.timestamp)
                 AutoNetworkCard(
                     plan: plan,
                     isScanning: vm.isScanningNetworks,
@@ -238,10 +231,10 @@ struct FeedCardView: View {
                     onScanAndOptimize: { Task { await vm.scanAndRankNetworks() } },
                     onConnect: { ssid in Task { await vm.autoConnect(to: ssid) } }
                 )
-                .disabled(isStale)
-                .opacity(isStale ? 0.6 : 1.0)
-                .saturation(isStale ? 0.0 : 1.0)
-                .help(isStale ? "Refresh for New Recommendations" : "")
+                .disabled(isExpired)
+                .opacity(isExpired ? 0.45 : 1.0)
+                .saturation(isExpired ? 0.15 : 1.0)
+                .help(isExpired ? "Scan expired — re-scan Wi-Fi to switch" : "")
 
             case .speedTest(let res):
                 VStack(alignment: .leading, spacing: 8) {
@@ -362,6 +355,9 @@ struct SolutionsLibraryTabView: View {
     private let allFixes: [CatalogFix] = OptimizationCatalog.shared.loadFixes()
 
     private var filteredFixes: [CatalogFix] {
+        if let hop = vm.selectedTopologyHop {
+            return PacketPathHop.fixes(for: hop, from: allFixes, searchText: vm.librarySearchText)
+        }
         let q = vm.librarySearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return allFixes }
         return allFixes.filter {

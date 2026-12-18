@@ -1,5 +1,98 @@
 import Foundation
 
+public struct PersistedSnapshotData: Codable, Sendable, Equatable {
+    public let gradeRaw: String
+    public let headline: String
+    public let issues: [String]
+    public let transportRaw: String
+    public let serviceName: String
+    public let interfaceName: String
+    public let latencyMs: Double?
+    public let jitterMs: Double?
+    public let packetLossPct: Double
+    public let dnsSystemMs: Double?
+    public let resolverSystemDNSLatencyMs: Double?
+    public let wifiSSID: String?
+    public let wifiBSSID: String?
+    public let wifiRSSI: Int?
+    public let wifiNoise: Int?
+    public let wifiChannel: Int?
+    public let wifiBand: String?
+    public let wifiTxRateMbps: Double?
+    public let wifiPowerOn: Bool?
+    public let ethernetActive: Bool?
+    public let ethernetSpeedMbps: Int?
+    public let ethernetDuplexRaw: String?
+    public let ethernetErrorDelta: UInt64?
+    public let webReachable: Bool
+    public let captivePortal: Bool
+
+    public init(from snapshot: HealthSnapshot) {
+        self.gradeRaw = String(snapshot.grade.rawValue)
+        self.headline = snapshot.headline
+        self.issues = snapshot.issues.map { "\($0.title): \($0.detail)" }
+        self.transportRaw = snapshot.transport.rawValue
+        self.serviceName = snapshot.serviceName
+        self.interfaceName = snapshot.interface
+        self.latencyMs = snapshot.latencyMs
+        self.jitterMs = snapshot.jitterMs
+        self.packetLossPct = snapshot.lossPct ?? 0.0
+        self.dnsSystemMs = snapshot.dnsSystemMs
+        self.resolverSystemDNSLatencyMs = snapshot.resolver.systemDNSLatencyMs
+        self.wifiSSID = snapshot.wifi?.ssid
+        self.wifiBSSID = snapshot.wifi?.bssid
+        self.wifiRSSI = snapshot.wifi?.rssi
+        self.wifiNoise = snapshot.wifi?.noise
+        self.wifiChannel = snapshot.wifi?.channel
+        self.wifiBand = snapshot.wifi?.band
+        self.wifiTxRateMbps = snapshot.wifi?.txRateMbps
+        self.wifiPowerOn = snapshot.wifi?.powerOn
+        self.ethernetActive = snapshot.ethernetMetrics?.isActive
+        self.ethernetSpeedMbps = snapshot.ethernetMetrics?.linkSpeedMbps
+        self.ethernetDuplexRaw = snapshot.ethernetMetrics?.duplex.rawValue
+        self.ethernetErrorDelta = snapshot.ethernetMetrics?.totalErrorDelta
+        self.webReachable = snapshot.webReachable
+        self.captivePortal = snapshot.captivePortal ?? false
+    }
+
+    public func toHealthSnapshot() -> HealthSnapshot {
+        var snap = HealthSnapshot()
+        snap.grade = HealthGrade(rawValue: Int(gradeRaw) ?? 0) ?? .good
+        snap.headline = headline
+        snap.transport = ActiveTransport(rawValue: transportRaw) ?? .wifi
+        snap.serviceName = serviceName
+        snap.interface = interfaceName
+        snap.dnsSystemMs = dnsSystemMs
+        snap.resolver.systemDNSLatencyMs = resolverSystemDNSLatencyMs ?? dnsSystemMs
+        snap.webReachable = webReachable
+        snap.captivePortal = captivePortal
+
+        if wifiRSSI != nil || wifiSSID != nil || wifiChannel != nil || wifiBand != nil || wifiTxRateMbps != nil {
+            var w = WiFiLink()
+            w.ssid = wifiSSID
+            w.bssid = wifiBSSID
+            w.rssi = wifiRSSI ?? 0
+            w.noise = wifiNoise ?? 0
+            w.channel = wifiChannel ?? 0
+            w.band = wifiBand ?? ""
+            w.txRateMbps = wifiTxRateMbps ?? 0
+            w.powerOn = wifiPowerOn ?? true
+            snap.wifi = w
+        }
+
+        if let active = ethernetActive {
+            snap.ethernetMetrics = EthernetLinkMetrics(
+                bsdDevice: interfaceName,
+                serviceName: serviceName,
+                isActive: active,
+                linkSpeedMbps: ethernetSpeedMbps,
+                duplex: DuplexMode(rawValue: ethernetDuplexRaw ?? "unknown") ?? .unknown
+            )
+        }
+        return snap
+    }
+}
+
 public struct PersistedFeedRecord: Codable, Sendable, Equatable, Identifiable {
     public enum RecordKind: String, Codable, Sendable {
         case metricsSample
@@ -15,9 +108,9 @@ public struct PersistedFeedRecord: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let timestamp: Date
     public let kind: RecordKind
-    public let networkLabel: String
-    public let title: String
-    public let summary: String
+    public var networkLabel: String
+    public var title: String
+    public var summary: String
     public let gradeRaw: String?
     public let trigger: String?
     public let latencyMs: Double?
@@ -35,6 +128,8 @@ public struct PersistedFeedRecord: Codable, Sendable, Equatable, Identifiable {
     public let revert: Bool?
     public let fromLevelRaw: Int?
     public let toLevelRaw: Int?
+    public var snapshot: PersistedSnapshotData?
+    public var previousSnapshot: PersistedSnapshotData?
 
     public init(
         id: UUID = UUID(),
@@ -59,7 +154,9 @@ public struct PersistedFeedRecord: Codable, Sendable, Equatable, Identifiable {
         optionID: String? = nil,
         revert: Bool? = nil,
         fromLevelRaw: Int? = nil,
-        toLevelRaw: Int? = nil
+        toLevelRaw: Int? = nil,
+        snapshot: PersistedSnapshotData? = nil,
+        previousSnapshot: PersistedSnapshotData? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -84,6 +181,8 @@ public struct PersistedFeedRecord: Codable, Sendable, Equatable, Identifiable {
         self.revert = revert
         self.fromLevelRaw = fromLevelRaw
         self.toLevelRaw = toLevelRaw
+        self.snapshot = snapshot
+        self.previousSnapshot = previousSnapshot
     }
 
     public func redacted() -> PersistedFeedRecord {
@@ -164,7 +263,13 @@ public actor FeedHistoryStore {
                 ])
                 return []
             }
-            return Array(envelope.records.prefix(FeedHistoryPolicy.maxEntries))
+            return Array(envelope.records.prefix(FeedHistoryPolicy.maxEntries)).map { rec in
+                var cleaned = rec
+                cleaned.networkLabel = cleaned.networkLabel.replacingOccurrences(of: "[REDACTED-SSID]", with: "Wi-Fi")
+                cleaned.title = cleaned.title.replacingOccurrences(of: "[REDACTED-SSID]", with: "Wi-Fi")
+                cleaned.summary = cleaned.summary.replacingOccurrences(of: "[REDACTED-SSID]", with: "Wi-Fi")
+                return cleaned
+            }
         } catch {
             NetPilotLogger.shared.log(.warn, .config, "feed_history_corrupt", fields: [
                 LogField("error", error.localizedDescription)

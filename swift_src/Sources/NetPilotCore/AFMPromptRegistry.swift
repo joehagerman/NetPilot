@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct AFMPromptSpec: Codable, Sendable {
     public let maxTokens: Int
@@ -218,9 +219,40 @@ public final class AFMPromptRegistry: @unchecked Sendable {
         return result
     }
 
+    public struct RenderedPrompt: Sendable, Equatable {
+        public let system: String
+        public let user: String
+        public let maxTokens: Int
+        public let promptSHA256: String
+
+        public init(system: String, user: String, maxTokens: Int, promptSHA256: String) {
+            self.system = system
+            self.user = user
+            self.maxTokens = maxTokens
+            self.promptSHA256 = promptSHA256
+        }
+    }
+
+    public static func promptSHA256(system: String, userTemplate: String) -> String {
+        let combined = system + "\n---\n" + userTemplate
+        let digest = SHA256.hash(data: Data(combined.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     public func render(_ promptKey: String, values: [String: String], from explicitURL: URL? = nil) -> (system: String, user: String, maxTokens: Int)? {
+        guard let versioned = renderVersioned(promptKey, values: values, from: explicitURL) else { return nil }
+        return (versioned.system, versioned.user, versioned.maxTokens)
+    }
+
+    public func renderVersioned(_ promptKey: String, values: [String: String], from explicitURL: URL? = nil) -> RenderedPrompt? {
         guard let spec = spec(for: promptKey, explicitURL: explicitURL) else { return nil }
         let body = Self.renderTemplate(spec.userTemplate, values: values, promptName: promptKey)
-        return (spec.systemInstruction, body, spec.maxTokens)
+        let sha = Self.promptSHA256(system: spec.systemInstruction, userTemplate: spec.userTemplate)
+        return RenderedPrompt(
+            system: spec.systemInstruction,
+            user: body,
+            maxTokens: spec.maxTokens,
+            promptSHA256: sha
+        )
     }
 }

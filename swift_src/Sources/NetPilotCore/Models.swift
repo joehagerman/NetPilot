@@ -559,3 +559,21 @@ public struct CommandExecutionResult: Codable, Sendable {
         self.exitCode = exitCode; self.output = output; self.durationMs = durationMs; self.succeeded = succeeded
     }
 }
+
+public extension HealthSnapshot {
+    var displayNetworkLabel: String {
+        if transport == .wiredEthernet {
+            return serviceName.isEmpty ? "Ethernet" : serviceName
+        }
+        if let ssid = wifi?.ssid?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ssid.isEmpty,
+           !ssid.hasPrefix("<"),
+           ssid != "[REDACTED-SSID]" {
+            return ssid
+        }
+        if transport == .wifi {
+            return "Wi-Fi"
+        }
+        return serviceName.isEmpty ? "Network" : serviceName
+    }
+}

@@ -7,7 +7,7 @@ struct AutoNetworkCard: View {
     let isConnecting: Bool
     var scanStepStatus: String = ""
     var lastScannedAt: Date? = nil
-    var experienceLevel: ExperienceLevel = .intermediate
+    var experienceLevel: ExperienceLevel = .professional
     let onScanAndOptimize: () -> Void
     let onConnect: (String) -> Void
 
@@ -32,7 +32,7 @@ struct AutoNetworkCard: View {
                             )
                         }
                     }
-                    if experienceLevel >= .intermediate {
+                    if experienceLevel == .professional {
                         Text("Ranks nearby networks deterministically by saved profile, signal strength, band, and security.")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)

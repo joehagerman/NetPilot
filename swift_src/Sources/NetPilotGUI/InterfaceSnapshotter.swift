@@ -39,44 +39,13 @@ public enum InterfaceSnapshotter {
             }
         }
 
-        // 2. Capture full unclipped scrollable body (or fallback to contentView)
+        // 2. Capture the visible contentView directly (avoids blank unrendered SwiftUI ScrollView regions)
         var bodyRep: NSBitmapImageRep? = nil
         var bodySize = NSSize.zero
-        let maxHeight: CGFloat = 12_000
+        let pinnedHeaderRep: NSBitmapImageRep? = nil
+        let pinnedHeaderHeight: CGFloat = 0
 
-        var pinnedHeaderRep: NSBitmapImageRep?
-        var pinnedHeaderHeight: CGFloat = 0
-
-        if let scrollView = findLargestScrollView(in: contentView),
-           let docView = scrollView.documentView,
-           docView.bounds.width > 0,
-           docView.bounds.height > 0 {
-            let svInContent = scrollView.convert(scrollView.bounds, to: contentView)
-            let topOfScroll = svInContent.maxY
-            let pinnedH = max(0, contentView.bounds.height - topOfScroll)
-            if pinnedH > 1 {
-                let pinnedRect = NSRect(x: 0, y: topOfScroll, width: contentView.bounds.width, height: pinnedH)
-                if let pRep = contentView.bitmapImageRepForCachingDisplay(in: pinnedRect) {
-                    contentView.cacheDisplay(in: pinnedRect, to: pRep)
-                    pinnedHeaderRep = pRep
-                    pinnedHeaderHeight = pinnedH
-                }
-            }
-
-            let savedOrigin = scrollView.contentView.bounds.origin
-            let clampedHeight = min(docView.bounds.height, maxHeight)
-            let captureRect = NSRect(x: 0, y: 0, width: docView.bounds.width, height: clampedHeight)
-            if let rep = docView.bitmapImageRepForCachingDisplay(in: captureRect) {
-                docView.cacheDisplay(in: captureRect, to: rep)
-                bodyRep = rep
-                bodySize = captureRect.size
-            }
-            if scrollView.contentView.bounds.origin != savedOrigin {
-                scrollView.contentView.setBoundsOrigin(savedOrigin)
-            }
-        }
-
-        if bodyRep == nil, contentView.bounds.width > 0, contentView.bounds.height > 0 {
+        if contentView.bounds.width > 0, contentView.bounds.height > 0 {
             let captureRect = contentView.bounds
             if let rep = contentView.bitmapImageRepForCachingDisplay(in: captureRect) {
                 contentView.cacheDisplay(in: captureRect, to: rep)
