@@ -72,6 +72,8 @@ cat << "PLIST" > "$CONTENTS/Info.plist"
     <string>NetPilot uses Location Services to display your active Wi-Fi network name (SSID) and scan nearby Wi-Fi networks on macOS.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>NetPilot uses Location Services to display your active Wi-Fi network name (SSID) and scan nearby Wi-Fi networks on macOS.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>NetPilot checks local gateway reachability and LAN responsiveness to diagnose connection issues on your Mac.</string>
     <key>LSUIElement</key>
     <false/>
 </dict>

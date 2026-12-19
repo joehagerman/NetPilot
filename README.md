@@ -65,6 +65,16 @@ Signed with **Developer ID Application** and **notarized by Apple** (`stapler` v
   - **Tab 2 — Solutions Library:** Searchable, categorized 91-entry catalog (`optimization_library.json` schema 2.3.0).
 
 ### 2. Deterministic-First Triage & 100% On-Device AFM
+- **Deterministic-First, Neuro-Symbolic Architecture (AI Selects Among Verified Engineering Solutions):**
+  - Instead of asking a generative LLM to improvise shell commands or "solve networking from scratch" on every failure, NetPilot separates **symbolic verification** from **neural semantic selection**:
+    - **Deterministic Symbolic Core (Swift 6):** All telemetry acquisition, RTT/jitter/loss grading, congestion-aware DNS thresholding, `FixEligibilityEngine` gating, privilege ceilings, and `RevertStateStore` baselines execute deterministically with zero stochastic variance and `<50 ms` healthy fast-path latency (**0 AI calls** when healthy).
+    - **Bounded On-Device Neural Layer (`SystemLanguageModel`):** Uses **constrained decoding** (`@Generable` enums + logit masking), **`.greedy` sampling** for routing/classification, **XML data fencing** against semantic prompt injection, **live `contextSize` budgeting**, **lease-safe `AFMInferenceGate`** serialization, and **post-flight allowlist validation** to rank and explain pre-vetted solutions from the 91-entry engineering catalog.
+    - **Zero Cloud & Full Local Observability:** Strictly zero `PrivateCloudCompute` or remote LLM endpoints. Every AFM call emits a redacted OTel-style `afm_span` JSONL event (`0700` dir / `0600` file) for offline DuckDB analytics and `apple_fm_sdk` prompt regression testing (`evals/netpilot_eval.py`).
+- **Opt-In Resilience & Everyday Utilities (v4.1.x+):**
+  - **Wi-Fi Auto-Reconnect Watchdog (`WiFiWatchdogPolicy`):** Off by default; fires **only** on Wi-Fi after repeated gateway failures (ignores DNS/ISP-only outages and Wired Ethernet) with exponential backoff (`60s → 900s`) and a hard `maxRetries = 3` cap.
+  - **Smart Roam Hysteresis (`SmartRoamPolicy`):** Off by default; requires a clear RSSI delta (`≥ 12 dBm`) across 3 consecutive polls before suggesting a switch (ignored on Ethernet).
+  - **Local-Only Wi-Fi QR Share (`WiFiQRShareSheet`):** Generates Wi-Fi QR codes in memory via `CIQRCodeGenerator` — never persists or logs passwords.
+  - **TN3179 Local Network Privacy:** Declares `NSLocalNetworkUsageDescription` alongside macOS Location Services keys for clean privacy compliance.
 - **Healthy Fast-Path:** Healthy links complete in `<50 ms` with **0 heavy probes** and **0 AI calls**.
 - **Escalated Triage:** Degraded links run `StructuredProbes`, `FixEligibilityEngine`, and single-call `@Generable` `TriageVerdict` synthesis.
 - **Lease-Based `AFMInferenceGate`:** Priority-aware bounded waiting (`.interactive` waits up to `1.5s`; `.background` skips immediately) eliminates spurious `gate_busy` races.
